@@ -1,0 +1,60 @@
+import type { LocalAssetManifest, PersistedLocalProject, StoryProject } from "./types";
+
+const DB_NAME = "yearloom-local-v1";
+const STORE_NAME = "projects";
+
+export async function saveLocalProject(
+  project: StoryProject,
+  assets: LocalAssetManifest[],
+) {
+  const db = await openDb();
+  const payload: PersistedLocalProject = {
+    project,
+    assets: assets.map(({ previewUrl: _previewUrl, ...asset }) => asset),
+    savedAt: new Date().toISOString(),
+  };
+
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(STORE_NAME, "readwrite");
+    transaction.objectStore(STORE_NAME).put(payload, project.id);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+}
+
+export async function loadLatestLocalProject(): Promise<PersistedLocalProject | null> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(STORE_NAME).objectStore(STORE_NAME).getAll();
+    request.onsuccess = () => {
+      const projects = (request.result as PersistedLocalProject[]).sort((a, b) =>
+        b.savedAt.localeCompare(a.savedAt),
+      );
+      resolve(projects[0] ?? null);
+    };
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function deleteLocalProject(projectId: string) {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const request = db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).delete(projectId);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE_NAME)) {
+        request.result.createObjectStore(STORE_NAME);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
