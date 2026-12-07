@@ -2,6 +2,7 @@ import { EncryptJWT, jwtDecrypt, base64url } from 'jose';
 
 export const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly';
 export const GOOGLE_CALLBACK = '/api/google-photos/callback';
+export function validGoogleFlow(value: unknown): value is string { return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value); }
 export type GoogleTokens = { access_token: string; refresh_token?: string; expiresAt: number; scope: string };
 export type PickedItem = { id: string; createTime: string; type: 'PHOTO' | 'VIDEO'; mediaFile: { baseUrl: string; filename?: string; mimeType?: string; mediaFileMetadata?: { width?: number; height?: number; cameraMake?: string; cameraModel?: string; videoMetadata?: { processingStatus?: string } } } };
 

@@ -19,3 +19,8 @@
 .google-picking p { margin: 0 0 1rem; }
 .google-picking .button { margin-bottom: 1rem; }
 .disconnect-google { margin-top: 1rem; }
+
+.google-connection { width: min(100%, 560px); margin: 12svh auto 0; padding: 0 24px 48px; text-align: center; }
+.google-connection h1 { color: var(--brown); font-size: clamp(36px, 8vw, 48px); margin-bottom: 24px; }
+.google-connection p { margin-bottom: 24px; overflow-wrap: anywhere; }
+.google-connection .small-note { color: var(--muted); font-size: 19px; }

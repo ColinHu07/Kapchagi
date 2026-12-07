@@ -6,6 +6,7 @@ import { createStoryProject } from './lib/story-engine';
 import { loadLatestLocalProject, saveLocalProject } from './lib/local-project-store';
 import { isSupported, readMediaDescriptor } from './lib/browser-import';
 import { googleJson, pickGooglePhotos } from './lib/google-photos-client';
+import { flowUrl, startFlow } from './lib/google-picker-flow';
 import { analyzeMedia } from './lib/analyze-media';
 import { renderBrowserFilm, type BrowserFilm } from './lib/browser-render';
 import type { LocalAssetManifest, OutputRatio, StoryBeat, StoryProject } from './lib/types';
@@ -132,11 +133,15 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   }
   async function connectGoogle() {
     if (busy) return;
-    const popup = window.open('about:blank', 'kapchagi-google', 'popup,width=600,height=760');
+    const flow = crypto.randomUUID();
+    try { startFlow(localStorage, flow); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Allow website storage to connect Google Photos.'); return; }
+    // Navigate immediately during the tap. No blank tab waiting on its opener.
+    const popup = window.open(flowUrl(flow), '_blank');
     const controller = new AbortController(); aborter.current = controller;
     setNotice(''); setBusy('Connecting Google Photos'); setProgress(0);
     try {
-      const result = await pickGooglePhotos({ popup, signal: controller.signal, progress: (message, value) => { setBusy(message); setProgress(value); }, picker: setPickerUrl, remember });
+      const result = await pickGooglePhotos({ flow, popup, signal: controller.signal, progress: (message, value) => { setBusy(message); setProgress(value); }, picker: setPickerUrl, remember });
       const merged = sample ? result.assets : [...assets.filter(asset => !result.assets.some(item => item.id === asset.id)), ...result.assets];
       setAssets(merged); setProject(createStoryProject(merged, 2026, Intl.DateTimeFormat().resolvedOptions().timeZone));
       setSelected(0); setExcluded(value => value + result.skipped); setGoogleConnected(true); setDialog(null); invalidate();

@@ -1,15 +1,10 @@
 import { readMediaDescriptor } from './browser-import';
 import { analyzeMedia } from './analyze-media';
 import type { LocalAssetManifest } from './types';
+import { flowKey, flowUrl, googleJson, readFlow, type Picker } from './google-picker-flow';
+export { googleJson } from './google-picker-flow';
 
-type Picker = { id: string; pickerUri: string; expireTime: string; pollingConfig?: { pollInterval?: string; timeoutIn?: string } };
 type GoogleItem = { id: string; name: string; type: 'PHOTO' | 'VIDEO'; captureTime: string; width: number; height: number; camera: string; contentUrl: string };
-export async function googleJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, { ...init, cache: 'no-store' });
-  const data = await response.json() as { message?: string };
-  if (!response.ok) throw new Error(data.message || 'Google Photos could not finish. Please try again.');
-  return data as T;
-}
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     const abort = () => { clearTimeout(timer); reject(new DOMException('Cancelled', 'AbortError')); };
@@ -18,6 +13,7 @@ function pause(ms: number, signal: AbortSignal) {
   });
 }
 export async function pickGooglePhotos(options: {
+  flow: string;
   popup: Window | null;
   signal: AbortSignal;
   progress: (message: string, percent: number) => void;
@@ -27,32 +23,20 @@ export async function pickGooglePhotos(options: {
   let session: Picker | null = null;
   const urls: string[] = [];
   let completed = false;
-  const { signal, popup } = options;
+  const { signal, popup, flow } = options;
   try {
-    let status = await googleJson<{ configured: boolean; connected: boolean }>('/api/google-photos/status', { signal });
-    if (!status.configured) throw new Error('Google Photos setup is not finished yet. Please try again shortly.');
-    if (!status.connected) {
-      options.progress('Sign in to Google', 0);
-      options.picker('/api/google-photos/connect');
-      if (popup && !popup.closed) popup.location.href = '/api/google-photos/connect';
-      const deadline = Date.now() + 10 * 60 * 1000;
-      let outcome = '';
-      const onMessage = (event: MessageEvent) => { if (event.origin === location.origin && event.data?.type === 'kapchagi-google' && (!popup || event.source === popup)) outcome = event.data.result; };
-      window.addEventListener('message', onMessage);
-      try {
-        while (!status.connected) {
-          await pause(1500, signal);
-          status = await googleJson('/api/google-photos/status', { signal });
-          if (status.connected) break;
-          if (outcome === 'cancelled' || outcome === 'error') throw new Error(outcome === 'cancelled' ? 'Google sign-in was cancelled. You can try again.' : 'Google sign-in did not finish. Please try again.');
-          if (Date.now() > deadline) throw new Error('Google sign-in timed out. Please try again.');
-        }
-      } finally { window.removeEventListener('message', onMessage); }
-    }
     options.progress('Choose photos in Google Photos', 0);
-    session = await googleJson<Picker>('/api/google-photos/sessions', { method: 'POST', signal });
+    options.picker(flowUrl(flow));
+    const authDeadline = Date.now() + 10 * 60 * 1000;
+    while (!session) {
+      signal.throwIfAborted();
+      const result = readFlow(localStorage, flow);
+      if (result?.state === 'error') throw new Error(result.message);
+      if (result?.state === 'ready') { session = result.session; break; }
+      if (Date.now() > authDeadline) throw new Error('Google sign-in timed out. Please try again.');
+      await pause(1000, signal);
+    }
     options.picker(session.pickerUri);
-    if (popup && !popup.closed) { try { popup.location.href = session.pickerUri; } catch { /* The visible link handles a popup isolated by Google. */ } }
     const deadline = Math.min(Date.now() + (parseFloat(session.pollingConfig?.timeoutIn || '') || 900) * 1000, Date.parse(session.expireTime));
     let ready = false;
     let interval = Math.max(1000, (parseFloat(session.pollingConfig?.pollInterval || '') || 5) * 1000);
@@ -96,7 +80,8 @@ export async function pickGooglePhotos(options: {
   } finally {
     if (!completed) urls.forEach(url => URL.revokeObjectURL(url));
     options.picker('');
-    if (popup && !popup.closed) popup.close();
+    localStorage.removeItem(flowKey(flow));
+    try { if (popup && !popup.closed) popup.close(); } catch { /* Google may isolate the picker window. */ }
     if (session) await fetch(`/api/google-photos/sessions/${session.id}`, { method: 'DELETE', signal: AbortSignal.timeout(10000) }).catch(() => undefined);
   }
 }

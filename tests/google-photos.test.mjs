@@ -67,14 +67,15 @@ test('built Google integration isolates users and completes the picker flow', as
   const request=(path,{user='alice',method='GET',headers={}}={})=>worker.fetch(new Request(origin+path,{method,headers:{...(user?{'oai-authenticated-user-id':user,'oai-authenticated-user-email':user+'@example.test'}:{}),...(method==='GET'?{}:{origin}),...headers}}),env,{waitUntil(){},passThroughOnException(){}});
   assert.equal((await request('/api/google-photos/status',{user:null})).status,401);
   assert.deepEqual(await(await request('/api/google-photos/status')).json(),{configured:true,connected:false});
-  const start=await request('/api/google-photos/connect');assert.equal(start.status,302);
+  const flow='15e54029-7119-4a46-86bc-b92f895b41d0';
+  const start=await request('/api/google-photos/connect?flow='+flow);assert.equal(start.status,302);
   const authorization=new URL(start.headers.get('location'));assert.equal(authorization.origin,'https://accounts.google.com');assert.equal(authorization.searchParams.get('scope'),GOOGLE_SCOPE);assert.equal(authorization.searchParams.get('code_challenge_method'),'S256');
   const cookie=start.headers.get('set-cookie');assert.match(cookie,/HttpOnly/);assert.match(cookie,/Secure/);assert.match(cookie,/SameSite=Lax/);
   const state=authorization.searchParams.get('state');
   assert.equal((await unseal(cookie.split(';')[0].split('=')[1],key,'alice','oauth')).state,state);
-  const bad=await request('/api/google-photos/callback?code=test-code&state=wrong',{headers:{cookie:cookie.split(';')[0]}});assert.ok(bad.headers.get('location').endsWith('?google=error'));
+  const bad=await request('/api/google-photos/callback?code=test-code&state=wrong',{headers:{cookie:cookie.split(';')[0]}});assert.ok(bad.headers.get('location').endsWith('/google-photos?flow='+flow+'&google=error'));
   assert.equal(apiCalls,0);
-  const callback=await request('/api/google-photos/callback?code=test-code&state='+state,{headers:{cookie:cookie.split(';')[0]}});assert.equal(apiCalls,1,'OAuth should reach token exchange');assert.ok(callback.headers.get('location').endsWith('?google=connected'), 'Expected successful callback; connection rows: '+sql.prepare('SELECT count(*) AS n FROM google_connections').get().n);
+  const callback=await request('/api/google-photos/callback?code=test-code&state='+state,{headers:{cookie:cookie.split(';')[0]}});assert.equal(apiCalls,1,'OAuth should reach token exchange');assert.ok(callback.headers.get('location').endsWith('/google-photos?flow='+flow+'&google=connected'), 'Expected successful callback; connection rows: '+sql.prepare('SELECT count(*) AS n FROM google_connections').get().n);
   const stored=sql.prepare('SELECT * FROM google_connections').get();assert.ok(!stored.encrypted_tokens.includes('test-access-token'));
   assert.deepEqual(await(await request('/api/google-photos/status')).json(),{configured:true,connected:true});
   assert.equal((await request('/api/google-photos/sessions',{method:'POST',headers:{origin:'https://evil.test'}})).status,403);

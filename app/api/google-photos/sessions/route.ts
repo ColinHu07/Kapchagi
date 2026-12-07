@@ -11,5 +11,5 @@ export async function POST(request: Request) {
     const expires = Math.min(Date.now() + 60 * 60 * 1000, Date.parse(data.expireTime || '') || Infinity);
     await c.db.prepare('INSERT INTO google_picker_sessions (id, user_id, google_id, connection_version, expires_at) VALUES (?, ?, ?, ?, ?)').bind(id, user, data.id, account.version, expires).run();
     return json({ id, pickerUri, pollingConfig: data.pollingConfig, expireTime: new Date(expires).toISOString() });
-  } catch(error) { return failure(error); }
+  } catch(error) { return failure(error, 'create_picker'); }
 }

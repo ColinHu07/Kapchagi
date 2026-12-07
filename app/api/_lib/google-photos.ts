@@ -20,8 +20,10 @@ export function requireUser(request: Request, mutation = false) {
   return user;
 }
 export function json(value: unknown, status = 200) { return Response.json(value, { status, headers: { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } }); }
-export function failure(error: unknown) {
+export function failure(error: unknown, operation = 'request') {
   if (error instanceof GooglePhotoError) return json({ error: error.code, message: error.message }, error.status);
+  // Do not log provider response bodies, URLs, cookies, or credentials.
+  console.error('Google Photos request failed', { operation, kind: error instanceof Error ? error.name : 'unknown' });
   return json({ error: 'google_unavailable', message: 'Google Photos could not finish this request. Please try again.' }, 502);
 }
 export async function getConnection(user: string) {
@@ -66,7 +68,9 @@ export async function access(user: string, forceRefresh = false) {
 export async function googleFetch(user: string, url: string, init: RequestInit = {}, expectedVersion?: string) {
   let account = await access(user);
   if (expectedVersion && account.version !== expectedVersion) throw new GooglePhotoError('expired_session', 'Please choose your photos again.', 410);
-  const perform = (token: string) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30000), headers: { ...Object.fromEntries(new Headers(init.headers)), authorization: `Bearer ${token}` } });
+  // This Worker's compatibility date supports manual redirects, not "error".
+  // Keep the bearer token on the validated host; non-2xx responses fail below.
+  const perform = (token: string) => fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(30000), headers: { ...Object.fromEntries(new Headers(init.headers)), authorization: `Bearer ${token}` } });
   let response = await perform(account.tokens.access_token);
   if (response.status === 401) {
     account = await access(user, true);
