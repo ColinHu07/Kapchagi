@@ -5,6 +5,7 @@ import { X, Plus, Play, Pause, Check, ChevronDown, ImagePlus, FolderOpen, Loader
 import { createStoryProject } from './lib/story-engine';
 import { loadLatestLocalProject, saveLocalProject } from './lib/local-project-store';
 import { isSupported, readMediaDescriptor } from './lib/browser-import';
+import { googleJson, pickGooglePhotos } from './lib/google-photos-client';
 import { analyzeMedia } from './lib/analyze-media';
 import { renderBrowserFilm, type BrowserFilm } from './lib/browser-render';
 import type { LocalAssetManifest, OutputRatio, StoryBeat, StoryProject } from './lib/types';
@@ -23,6 +24,8 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   const [selected, setSelected] = useState(0);
   const [dialog, setDialog] = useState<DialogName>(null);
   const [notice, setNotice] = useState('');
+  const [googleConnected, setGoogleConnected] = useState(false);
+  const [pickerUrl, setPickerUrl] = useState('');
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState(0);
   const [seconds, setSeconds] = useState(30);
@@ -60,6 +63,21 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     return () => observer.disconnect();
   }, [project]);
 
+  useEffect(() => {
+    const result = new URLSearchParams(location.search).get('google');
+    if (result) {
+      history.replaceState(null, '', location.pathname);
+      if (window.opener) window.opener.postMessage({ type: 'kapchagi-google', result }, location.origin);
+    }
+    let active = true;
+    void googleJson<{ connected: boolean }>('/api/google-photos/status').then(status => { if (active) setGoogleConnected(status.connected); }).catch(() => undefined).finally(() => {
+      if (active && result) {
+        setNotice(result === 'connected' ? 'Google Photos connected. You can choose your photos now.' : result === 'cancelled' ? 'Google sign-in was cancelled.' : 'Google sign-in did not finish. Please try again.');
+        setDialog('photos');
+      }
+    });
+    return () => { active = false; };
+  }, []);
   function invalidate() { if (film) URL.revokeObjectURL(film.url); setFilm(null); }
   function remember(url: string) { objectUrls.current.add(url); return url; }
   async function importFiles(files: File[]) {
@@ -112,8 +130,24 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       setNotice('Your edit is restored. Add the original files again to preview or export.');
     } catch { setNotice('This browser could not open the saved scrapbook.'); }
   }
-  function connectGoogle() {
-    setNotice('Your desktop Google Photos connection stays on your computer. Web sign-in still needs setup. Choose This device or a Google Takeout folder here for now.');
+  async function connectGoogle() {
+    if (busy) return;
+    const popup = window.open('about:blank', 'kapchagi-google', 'popup,width=600,height=760');
+    const controller = new AbortController(); aborter.current = controller;
+    setNotice(''); setBusy('Connecting Google Photos'); setProgress(0);
+    try {
+      const result = await pickGooglePhotos({ popup, signal: controller.signal, progress: (message, value) => { setBusy(message); setProgress(value); }, picker: setPickerUrl, remember });
+      const merged = sample ? result.assets : [...assets.filter(asset => !result.assets.some(item => item.id === asset.id)), ...result.assets];
+      setAssets(merged); setProject(createStoryProject(merged, 2026, Intl.DateTimeFormat().resolvedOptions().timeZone));
+      setSelected(0); setExcluded(value => value + result.skipped); setGoogleConnected(true); setDialog(null); invalidate();
+      if (result.skipped || result.failed) setNotice([result.skipped ? `${result.skipped} files skipped by the date and camera filter.` : '', result.failed ? `${result.failed} files could not be downloaded. You can choose them again.` : ''].filter(Boolean).join(' '));
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch(error) { if (!controller.signal.aborted) setNotice(error instanceof Error ? error.message : 'Google Photos could not finish. Please try again.'); }
+    finally { setBusy(''); setPickerUrl(''); aborter.current = null; }
+  }
+  async function disconnectGoogle() {
+    try { await googleJson('/api/google-photos/disconnect', { method: 'POST' }); setGoogleConnected(false); setNotice('Google Photos disconnected. Your imported photos are still in this recap.'); }
+    catch(error) { setNotice(error instanceof Error ? error.message : 'Could not disconnect. Please try again.'); }
   }
   function editBeat(patch: Partial<StoryBeat>) {
     if (!project || !activeBeat) return;
@@ -185,15 +219,15 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
             <div className="option-block"><div className="option-label"><h2>Music</h2><button className="underlined" disabled={!!busy} onClick={() => musicInput.current?.click()}>Change</button></div><div className="song-row"><button className="song-play icon-button" aria-label={songPlaying ? 'Pause music' : 'Play music'} onClick={async () => { if (songPlaying) audio.current?.pause(); else try { await audio.current?.play(); } catch { setNotice('This song cannot be played in your browser. Choose an MP3 or WAV file.'); } }} disabled={!!busy}>{songPlaying ? <Pause size={17}/> : <Play size={17}/>}</button><div><span title={song.name}>{song.name}</span><small>{song.builtin ? 'Included instrumental' : 'Your song'}</small></div></div>{!song.builtin && <button className="reset-song" disabled={!!busy} onClick={() => { audio.current?.pause(); setSong(DEFAULT_SONG); invalidate(); }}>Use included music</button>}</div>
             <div className="option-block"><div className="option-label"><h2>Length</h2><span className="secondary">up to</span></div><div className="choice-group" aria-label="Recap length">{[30,60,90].map(value => <button key={value} aria-pressed={seconds === value} disabled={!!busy} onClick={() => { setSeconds(value); invalidate(); }}>{value} sec</button>)}</div></div>
             <div className="option-block"><h2>Format</h2><div className="choice-group" aria-label="Video format"><button aria-pressed={ratio === 'landscape'} disabled={!!busy} onClick={() => { setRatio('landscape'); invalidate(); }}><span className="ratio-icon wide"/>Wide</button><button aria-pressed={ratio === 'portrait'} disabled={!!busy} onClick={() => { setRatio('portrait'); invalidate(); }}><span className="ratio-icon tall"/>Tall</button></div></div>
-            <div className="create-actions">{film ? <><a className="button primary" href={film.url} download={`Kapchagi-2026.${film.extension}`}>Save video</a><button className="underlined" onClick={invalidate}>Keep editing</button></> : <button className="button primary" disabled={!!busy || !project.beats.length} onClick={() => void createFilm()}>{busy === 'Creating your recap' ? <><LoaderCircle className="spin" size={18}/>Creating… {progress}%</> : 'Create recap'}</button>}<p>{busy === 'Creating your recap' ? 'Keep this tab open while it exports.' : 'Your photos stay on this device.'}</p>{busy === 'Creating your recap' && <button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button>}</div>
+            <div className="create-actions">{film ? <><a className="button primary" href={film.url} download={`Kapchagi-2026.${film.extension}`}>Save video</a><button className="underlined" onClick={invalidate}>Keep editing</button></> : <button className="button primary" disabled={!!busy || !project.beats.length} onClick={() => void createFilm()}>{busy === 'Creating your recap' ? <><LoaderCircle className="spin" size={18}/>Creating… {progress}%</> : 'Create recap'}</button>}<p>{busy === 'Creating your recap' ? 'Keep this tab open while it exports.' : 'Your recap is created on this device.'}</p>{busy === 'Creating your recap' && <button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button>}</div>
           </aside>
         </div>
       </section>}
       {busy && busy !== 'Creating your recap' && <div className="import-progress" role="status"><LoaderCircle className="spin" size={20}/><span>{busy}{busy === 'Reading photos' ? ` · ${progress}%` : ''}</span></div>}
     </main>
-    <footer className="site-footer"><span>kapchagi © 2026</span><button onClick={() => setDialog('about')}>About & credits</button></footer>
-    {dialog === 'photos' && <Modal title="Your photos" onClose={() => setDialog(null)}><p className="modal-intro">January 1, 2026 to your latest photo.</p><div className="source-choices"><button disabled={!!busy} onClick={() => fileInput.current?.click()}><ImagePlus size={23}/><span>This device</span><Plus size={18}/></button><button disabled={!!busy} onClick={() => void connectGoogle()}><GoogleMark/><span>Google Photos</span><Plus size={18}/></button><button className="folder-choice" disabled={!!busy} onClick={() => folderInput.current?.click()}><FolderOpen size={23}/><span>A folder / Google Takeout</span><Plus size={18}/></button></div><p className="small-note">Camera photos and videos only. Screenshots are skipped.</p>{!user && <a className="underlined sign-in" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>}{notice && <p className="inline-notice" role="status">{notice}</p>}</Modal>}
-    {dialog === 'about' && <Modal title="Kapchagi" onClose={() => setDialog(null)}><p>A yearly recap from your own photos and music.</p><p>Choose photos from 2026, adjust the selection, and save a video. This web version arranges highlights locally; your files stay in your browser.</p><p className="small-note">Google Photos needs a separate web connection. Your desktop connection stays on your computer.</p><div className="credits"><p>Design reference: <a href="https://rumahjaime.com" target="_blank" rel="noreferrer">Rumah Jaime</a></p><p>Sample photos: <a href="https://unsplash.com/photos/a-group-of-people-sitting-on-the-grass-T6u2WbHBHuA" target="_blank" rel="noreferrer">Yifei Wong</a> & <a href="https://unsplash.com/photos/a-view-of-the-ocean-from-the-shore-of-a-beach-p6jlhK4K41g" target="_blank" rel="noreferrer">Megan Nixon</a></p><p>Type: Kalam & Gaegu. Included music: original instrumental.</p></div></Modal>}
+    <footer className="site-footer"><span>kapchagi © 2026</span></footer>
+    {dialog === 'photos' && <Modal title="Your photos" onClose={() => { if (busy) aborter.current?.abort(); setDialog(null); }}><p className="modal-intro">January 1, 2026 to your latest photo.</p><div className="source-choices"><button disabled={!!busy} onClick={() => fileInput.current?.click()}><ImagePlus size={23}/><span>This device</span><Plus size={18}/></button><button disabled={!!busy} onClick={() => void connectGoogle()}><GoogleMark/><span>Google Photos</span><Plus size={18}/></button><button className="folder-choice" disabled={!!busy} onClick={() => folderInput.current?.click()}><FolderOpen size={23}/><span>A folder / Google Takeout</span><Plus size={18}/></button></div><p className="small-note">Camera photos and videos only. Screenshots are skipped.</p>{pickerUrl && <div className="google-picking" role="status"><p>{busy}</p><a className="button primary" href={pickerUrl} target="_blank" rel="noreferrer">Open Google Photos</a><p className="small-note">Choose your 2026 photos, tap Done, then return here.</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{busy && !pickerUrl && <div className="google-picking" role="status"><p>{busy} · {progress}%</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{googleConnected && !busy && <button className="underlined disconnect-google" onClick={() => void disconnectGoogle()}>Disconnect Google Photos</button>}{!user && <a className="underlined sign-in" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>}{notice && <p className="inline-notice" role="status">{notice}</p>}</Modal>}
+    {dialog === 'about' && <Modal title="Kapchagi" onClose={() => setDialog(null)}><p>A yearly recap from your own photos and music.</p><p>Choose photos from 2026, adjust the selection, and save a video. Highlights and the finished video are created on your device.</p><p className="small-note">Google shares only the photos you select. You can disconnect it in the photo chooser.</p><div className="credits"><p>Design reference: <a href="https://rumahjaime.com" target="_blank" rel="noreferrer">Rumah Jaime</a></p><p>Sample photos: <a href="https://unsplash.com/photos/a-group-of-people-sitting-on-the-grass-T6u2WbHBHuA" target="_blank" rel="noreferrer">Yifei Wong</a> & <a href="https://unsplash.com/photos/a-view-of-the-ocean-from-the-shore-of-a-beach-p6jlhK4K41g" target="_blank" rel="noreferrer">Megan Nixon</a></p><p>Type: Kalam & Gaegu. Included music: original instrumental.</p></div></Modal>}
     {dialog === 'edit' && activeBeat && activeAsset && <Modal title="Edit photo" onClose={() => setDialog(null)}><div className="edit-photo"><Media asset={activeAsset}/></div><label className="field-label" htmlFor="caption">Caption <span>optional</span></label><input id="caption" value={activeBeat.caption} maxLength={56} placeholder="Add a caption" onChange={event => editBeat({ caption: event.target.value })}/><label className="field-label" htmlFor="crop">Crop position</label><input id="crop" type="range" min="0" max="100" value={ratio === 'portrait' ? activeBeat.cropPortrait.x : activeBeat.cropLandscape.x} onChange={event => { const key = ratio === 'portrait' ? 'cropPortrait' : 'cropLandscape'; editBeat({ [key]: { ...activeBeat[key], x: Number(event.target.value) } }); }}/>{activeAsset.kind === 'video' && <label className="checkbox"><input type="checkbox" checked={activeBeat.originalAudio} onChange={event => editBeat({ originalAudio: event.target.checked })}/>Keep the clip’s sound</label>}<div className="edit-actions"><button className="underlined" onClick={() => { setProject(value => value && { ...value, revision: value.revision + 1, beats: value.beats.filter(beat => beat.id !== activeBeat.id) }); setSelected(0); invalidate(); setDialog(null); }}>Remove photo</button><button className="button primary" onClick={() => setDialog(null)}>Done <Check size={16}/></button></div></Modal>}
     <input ref={fileInput} type="file" className="hidden-input" multiple accept="image/*,video/*,.heic,.heif" onChange={event => { void importFiles([...event.target.files || []]); event.target.value = ''; }}/>
     <input ref={folderInput} type="file" className="hidden-input" multiple accept="image/*,video/*,.heic,.heif" onChange={event => { void importFiles([...event.target.files || []]); event.target.value = ''; }}/>

@@ -59,3 +59,17 @@ export const renderJobs = sqliteTable(
   ],
 );
 
+
+export const googleConnections = sqliteTable('google_connections', {
+  userId: text('user_id').primaryKey(),
+  version: text('version').notNull(),
+  encryptedTokens: text('encrypted_tokens').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+export const googlePickerSessions = sqliteTable('google_picker_sessions', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull(),
+  googleId: text('google_id').notNull(),
+  connectionVersion: text('connection_version').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+}, table => [index('idx_google_sessions_user').on(table.userId)]);

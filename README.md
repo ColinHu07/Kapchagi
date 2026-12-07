@@ -83,7 +83,11 @@ The web app uses the same handwritten paper design as the desktop, with responsi
 - Draft edits are stored in IndexedDB. Original local files must be selected again after reopening. Sample projects never replace a saved personal draft.
 - The web interface uses local chronological selection. Desktop ChatGPT selection and encrypted Google sign-in remain available in the desktop app.
 
-The website's Google OAuth and cloud rendering routes predate the desktop app. They are not a complete multi-user Google integration. The new UI does not use simulated cloud render progress; video export is local. Google Photos needs a separate web OAuth implementation before it can import into the website. The desktop credentials are never copied into the hosted source.
+Google Photos web import uses the official Picker API and a separate Web application OAuth client. Each signed-in user has their own encrypted connection, bound to the Site user ID. Google access/refresh tokens stay server-side in D1, encrypted with AES-256-GCM. Picker sessions are checked against the user and connection version; media requests require encrypted, expiring tickets. Media bytes are streamed into the browser, not persisted in server object storage. Only the photos explicitly selected in Google's picker are available; full-library background access is not supported.
+
+The developer configures `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_TOKEN_ENCRYPTION_KEY` (random 32-byte base64url key) and `GOOGLE_REDIRECT_URI` through Sites environment variables. Register exactly `https://kapchagi.colin-hu2007.chatgpt.site/api/google-photos/callback` with the Google Web client, enable Photos Picker API, and keep test users on the Google consent screen while in testing mode. End users only sign in and choose photos. No developer credentials or desktop tokens are included in source. Google consent can be cancelled, connections can be removed, and expired authorization requests a fresh connection.
+
+Use `node --test tests/google-photos.test.mjs` after the build to run the isolated OAuth/picker integration checks with synthetic users and a SQLite D1 adapter.
 
 ### Development and checks
 
