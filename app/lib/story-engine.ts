@@ -5,23 +5,13 @@ import type {
   StoryProject,
 } from "./types";
 
-const ACCENTS = ["#ff6948", "#f7bf4f", "#8dcf9b", "#7ea7ff"];
+const ACCENTS = ["#80563d", "#65704d", "#9b8a6f", "#6e7566"];
 const QUARTER_COPY = [
-  { title: "The year opened", kicker: "new light, new routines" },
-  { title: "We went further", kicker: "days that grew longer" },
-  { title: "The middle was golden", kicker: "the people, the places" },
-  { title: "What stayed with us", kicker: "the moments worth keeping" },
+  { title: "January – March", kicker: "" },
+  { title: "April – June", kicker: "" },
+  { title: "July – September", kicker: "" },
+  { title: "October – December", kicker: "" },
 ];
-
-const CAPTIONS: Record<string, string[]> = {
-  travel: ["we took the long way", "somewhere new", "miles became memories"],
-  people: ["the people who showed up", "better together", "our kind of crowd"],
-  celebration: ["we had reasons to celebrate", "this deserved confetti", "a very good night"],
-  outdoors: ["we followed the light", "outside felt like home", "the wide-open days"],
-  food: ["we always found a table", "worth gathering for", "seconds, obviously"],
-  video: ["and then it moved", "the part we can still hear", "one more time"],
-  everyday: ["the small things stayed", "ordinary, in the best way", "this was the good part"],
-};
 
 export function createStoryProject(
   assets: LocalAssetManifest[],
@@ -43,8 +33,8 @@ export function createStoryProject(
   if (chapters.length === 0) {
     chapters.push({
       id: "chapter-1",
-      title: "The year opened",
-      kicker: "a place for your memories",
+      title: "January – March",
+      kicker: "",
       quarter: 1,
       accent: ACCENTS[0],
     });
@@ -58,7 +48,7 @@ export function createStoryProject(
     order: index,
     durationMs: asset.kind === "video" ? Math.min(4_800, Math.max(2_600, asset.durationMs || 3_200)) : 2_800,
     trimStartMs: 0,
-    caption: captionFor(asset, index),
+    caption: "",
     locked: false,
     originalAudio: asset.kind === "video" && index % 4 === 0,
     cropLandscape: { x: 50, y: 50, zoom: 100 },
@@ -70,8 +60,8 @@ export function createStoryProject(
     id: crypto.randomUUID(),
     year,
     timezone,
-    title: `${year}, in motion`,
-    theme: inferTheme(eligible),
+    title: `${year}`,
+    theme: "",
     musicTrackId: "warm-static",
     faceGroupingEnabled: false,
     createdAt: now,
@@ -79,25 +69,6 @@ export function createStoryProject(
     revision: 1,
     chapters,
     beats,
-  };
-}
-
-export function regenerateUnlocked(
-  project: StoryProject,
-  assets: LocalAssetManifest[],
-): StoryProject {
-  const assetById = new Map(assets.map((asset) => [asset.id, asset]));
-  return {
-    ...project,
-    revision: project.revision + 1,
-    updatedAt: new Date().toISOString(),
-    beats: project.beats.map((beat, index) => {
-      if (beat.locked) return beat;
-      const asset = assetById.get(beat.assetId);
-      return asset
-        ? { ...beat, caption: captionFor(asset, index + project.revision) }
-        : beat;
-    }),
   };
 }
 
@@ -122,24 +93,6 @@ function selectDiverseAssets(assets: LocalAssetManifest[], limit: number) {
   return picked
     .sort((a, b) => a.captureTime.localeCompare(b.captureTime))
     .slice(0, limit);
-}
-
-function captionFor(asset: LocalAssetManifest, seed: number) {
-  const tag = asset.tags.find((candidate) => CAPTIONS[candidate]) ?? "everyday";
-  const options = CAPTIONS[tag];
-  return options[seed % options.length];
-}
-
-function inferTheme(assets: LocalAssetManifest[]) {
-  const counts = new Map<string, number>();
-  for (const asset of assets) {
-    for (const tag of asset.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-  }
-  const winner = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-  if (winner === "travel") return "the long way around";
-  if (winner === "people") return "the people who showed up";
-  if (winner === "outdoors") return "we followed the light";
-  return "the small things stayed";
 }
 
 export function storyDuration(beats: StoryBeat[]) {

@@ -1,42 +1,103 @@
-# Yearloom
+# Kapchagi
 
-Yearloom is a privacy-first personal yearbook app. It analyzes a year of photos
-and videos in the browser, groups moments into chapters, and creates an editable
-storyboard for a landscape film and vertical social cut.
+## Desktop scrapbook app
 
-## What works
-
-- Local photo and video import, including folder selection where supported
-- EXIF capture date, location, camera, dimensions, duration, and orientation
-- Worker-based duplicate detection, quality scoring, tags, and event grouping
-- Automatic chapter and caption generation with diversity across the year
-- Editable, reorderable, lockable storyboard with audio and crop controls
-- Device-local draft persistence using IndexedDB
-- Google Photos Picker session proxy, ready for a user OAuth token
-- Selected-only R2 upload tickets, D1 render records, SSE progress, and deletion
-- Responsive landscape and portrait preview modes
-
-The deployed Sites build uses platform identity headers for saved cloud actions.
-The full local media catalog and analysis manifest remain on the user's device.
-
-## Local development
-
-Requires Node.js 22.13 or newer.
+The working local desktop app is in `desktop/`. Double-click **Open Kapchagi.command**
+in this folder, or run:
 
 ```bash
 npm install
-npm run dev
+npm run desktop
 ```
 
-Create `.env` from `.env.example` only when testing the Google Photos Picker.
+Use Node 22.13+ (24 recommended) for installation. FFmpeg and ffprobe must be installed
+and available on PATH; on macOS, Homebrew's `/opt/homebrew/bin` is also detected.
+The desktop build uses Electron's bundled Node runtime.
 
-## Validation
+The desktop app provides:
+
+- Native file and folder import, Takeout sidecar dates, exact duplicate detection,
+  and Google Photos Picker import after one-time developer configuration.
+- ChatGPT OAuth with PKCE, validated identity tokens, refresh, encrypted local
+  credential storage, and account-specific model discovery. AI requests send
+  preview images, filenames and dates from every eligible memory in batches of up to 48 to the public Responses API.
+- An explicit **Local edit** mode that works without accounts or network requests.
+- An original synthesized default instrumental, custom audio selection, beat
+  detection, and relaxed 3–7 second scene pacing with suitable cuts aligned to music.
+- Real 1280×720 H.264/AAC MP4 rendering with paper frames, tape, captions, soft
+  transitions, and optional original video audio with music ducking.
+- Caption edits, media swaps, soundtrack changes, re-rendering, MP4 save, cancellation,
+  and device-local draft restoration. Unrendered changes disable export.
+
+### Account setup
+
+Google needs a Cloud project with **Photos Picker API** enabled, a configured OAuth
+consent screen, the `https://www.googleapis.com/auth/photospicker.mediaitems.readonly`
+scope, and an OAuth client of type **Desktop app**. Add test users while in testing
+mode. Enter its client ID and supplied client secret in Kapchagi Settings. No
+Google developer credentials are included in this repository. This configuration
+is for the app developer; users subsequently sign in and select their own media.
+Public distribution needs Google's applicable verification process.
+
+ChatGPT uses OpenAI's documented dynamic registration for local personal / open-source
+apps. Users must separately authorize ChatGPT plan usage. Commercial or remotely
+hosted distribution requires the appropriate OpenAI partner access. Login does not
+provide conversations, memories, or connected Google credentials. No user's tokens
+are read from Codex or other applications. Live OAuth and inference require user
+authorization and are not covered by the offline test suite.
+
+Documentation: [OpenAI sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in),
+[Responses contract](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference),
+[Google Photos setup](https://developers.google.com/photos/picker/guides/get-started-picker).
+
+### Desktop validation
 
 ```bash
-npm run build
-node --test tests/rendered-html.test.mjs
-npm run db:generate
+npm run desktop:test
+npm run desktop:build
+node desktop/tests/ui-smoke.mjs
 ```
 
-Generated D1 migrations are stored in `drizzle/`. Logical database and object
-storage bindings are declared in `.openai/hosting.json`.
+Core tests exercise timing, audio beat detection, OAuth callback rejection, incomplete
+AI streams, cancellation, and an actual FFmpeg movie with original audio. The native
+UI smoke test checks imports, generation, playback, edits, export, music replacement,
+reopening drafts, and private media access. It writes screenshots and a sample film
+under ignored `outputs/desktop-qa/`. Test media is synthetic; it does not connect accounts.
+
+Local project data and encrypted connections retain the legacy Yearloom
+user-data directory (on macOS, `~/Library/Application Support/Yearloom`). Original
+local files are only read. Clearing a project removes app caches, downloaded Google
+copies and draft movies; exported movies and original local files are retained.
+
+This is a runnable local prototype, not a signed installer. FFmpeg is currently a
+system dependency. Google/ChatGPT live sign-in still requires configuration/consent.
+
+## Web app
+
+The web app uses the same handwritten paper design as the desktop, with responsive layouts for phones and computers. The visual reference is [Rumah Jaime](https://rumahjaime.com). The layout uses locally served Kalam and Gaegu fonts, muted brown ink, and gentle reveal transitions. Motion stops when reduced motion is requested.
+
+- Import camera photos and videos from January 1, 2026 to the latest capture date. Screenshots, camera metadata-free images, and unsupported files are skipped explicitly.
+- Review highlights across the imported range, crop photos, add optional captions, and remove scenes.
+- Choose a song or the bundled original instrumental. Preview its audio before rendering.
+- Export an actual 720p video entirely in the browser, with a small camera movement, dissolves, and cuts aligned to a detected musical pulse when available. Export uses MP4 where supported, otherwise WebM. Keep the tab open during the real-time render.
+- Draft edits are stored in IndexedDB. Original local files must be selected again after reopening. Sample projects never replace a saved personal draft.
+- The web interface uses local chronological selection. Desktop ChatGPT selection and encrypted Google sign-in remain available in the desktop app.
+
+The website's Google OAuth and cloud rendering routes predate the desktop app. They are not a complete multi-user Google integration. The new UI does not use simulated cloud render progress; video export is local. Google Photos needs a separate web OAuth implementation before it can import into the website. The desktop credentials are never copied into the hosted source.
+
+### Development and checks
+
+Requires Node.js 22.13 or newer (Node 24 recommended).
+
+```sh
+npm install
+npm run dev
+npm run build
+node --test tests/rendered-html.test.mjs
+npm run desktop:build
+node desktop/tests/ui-smoke.mjs
+```
+
+The Site retains its existing owner-only audience. `.openai/hosting.json` contains the Site identity and the legacy D1/R2 bindings. Sample photo credits and font licenses are bundled in `public/sample/` and `public/fonts/`.
+
+The launcher is **Open Kapchagi.command**. Legacy local storage, IPC keys, and the internal macOS keychain identity are intentionally retained so the rename does not reset projects or encrypted connections.

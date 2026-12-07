@@ -11,10 +11,13 @@ const eslintConfig = defineConfig([
   globalIgnores([
     ".next/**",
     "dist/**",
+    "desktop/dist/**",
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "worker-configuration.d.ts",
   ]),
+  { files: ["desktop/ui/**/*.jsx"], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   react.configs.flat.recommended,
@@ -22,6 +25,7 @@ const eslintConfig = defineConfig([
   reactHooks.configs.flat["recommended-latest"],
   jsxA11y.flatConfigs.recommended,
   next.configs["core-web-vitals"],
+  { files: ["desktop/ui/**/*.jsx"], rules: { "react/prop-types": "off", "@next/next/no-img-element": "off" } },
   {
     languageOptions: {
       globals: {

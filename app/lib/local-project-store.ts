@@ -10,7 +10,11 @@ export async function saveLocalProject(
   const db = await openDb();
   const payload: PersistedLocalProject = {
     project,
-    assets: assets.map(({ previewUrl: _previewUrl, ...asset }) => asset),
+    assets: assets.map((asset) => {
+      const saved = { ...asset };
+      delete saved.previewUrl;
+      return saved;
+    }),
     savedAt: new Date().toISOString(),
   };
 

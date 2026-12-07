@@ -20,17 +20,17 @@ async function render(pathname = "/") {
   );
 }
 
-test("server-renders the finished Yearloom product", async () => {
+test("server-renders the finished Kapchagi product", async () => {
   const response = await render();
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, /<title>Yearloom — Your year, felt again<\/title>/i);
-  assert.match(html, /A whole year\./i);
-  assert.match(html, /One living story\./i);
-  assert.match(html, /Analyzed on this device/i);
-  assert.match(html, /Explore a sample year/i);
+  assert.match(html, /<title>Kapchagi — Your year in film<\/title>/i);
+  assert.match(html, /Your 2026,/i);
+  assert.match(html, /in photos\./i);
+  assert.match(html, /Start your recap/i);
+  assert.match(html, /Try a sample/i);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|Starter Project/i);
 });
 
@@ -50,6 +50,6 @@ test("keeps privacy-sensitive contracts explicit", async () => {
   assert.match(renderer, /approvedUploadIds/);
   assert.match(hosting, /"d1": "DB"/);
   assert.match(hosting, /"r2": "MEDIA"/);
-  assert.match(packageJson, /"name": "yearloom"/);
+  assert.match(packageJson, /"name": "kapchagi"/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
 });
