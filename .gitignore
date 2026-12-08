@@ -44,3 +44,11 @@ yarn-error.log*
 *.tsbuildinfo
 
 /demo-audio/
+
+/mobile/dist/
+/mobile/build/
+/mobile/ios/App/App/public/
+/mobile/ios/App/App/capacitor.config.json
+/mobile/ios/App/App/config.xml
+/mobile/ios/App/DerivedData/
+**/xcuserdata/

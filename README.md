@@ -1,5 +1,16 @@
 # Kapchagi
 
+## iPhone app
+
+The installed iPhone app is in `mobile/`. It uses PhotoKit to select highlights
+from the Apple Photos library, starting January 1, 2026, and renders MP4 recaps
+on the phone. See [mobile setup and behavior](mobile/README.md).
+
+```sh
+npm run mobile:sync
+npm run mobile:open
+```
+
 ## Desktop scrapbook app
 
 The working local desktop app is in `desktop/`. Double-click **Open Kapchagi.command**

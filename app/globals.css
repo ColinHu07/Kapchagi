@@ -24,3 +24,16 @@
 .google-connection h1 { color: var(--brown); font-size: clamp(36px, 8vw, 48px); margin-bottom: 24px; }
 .google-connection p { margin-bottom: 24px; overflow-wrap: anywhere; }
 .google-connection .small-note { color: var(--muted); font-size: 19px; }
+
+/* A silent photo mosaic, shared by the website and iPhone home screen. */
+.year-drop { min-width: 0; width: 100%; }
+.year-hero { position: relative; width: 100%; margin: 0 auto; background: transparent; }
+.year-hero img { display: block; width: 100%; height: auto; aspect-ratio: 11 / 5; object-fit: contain; -webkit-mask: url("/hero/2026-mask.svg") center / 100% 100% no-repeat; mask: url("/hero/2026-mask.svg") center / 100% 100% no-repeat; }
+@media (min-width:851px) { .home-hero { max-width: 1440px; grid-template-columns: minmax(0,.8fr) minmax(0,1.4fr); gap: 40px; } .hero-copy h1 { font-size: clamp(50px,5.3vw,76px); } }
+@media (max-width:850px) { .year-drop,.year-hero { width: 100%; max-width: 660px; margin-inline: auto; } }
+@media (max-height:500px) and (orientation:landscape) and (min-width:600px) {
+  .home-hero,.mobile-app .home-hero { grid-template-columns: minmax(0,1fr) minmax(0,1.2fr); gap: 28px; padding: 12px 5% 24px; min-height: auto; }
+  .hero-copy h1,.mobile-app .hero-copy h1 { font-size: clamp(30px,4.8vw,42px); line-height: 1.12; margin-bottom: 12px; }
+  .hero-copy>p { font-size: 21px; margin-inline: auto; }
+  .hero-actions { margin-top: 16px; }
+}

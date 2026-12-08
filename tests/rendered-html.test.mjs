@@ -30,7 +30,9 @@ test("server-renders the finished Kapchagi product", async () => {
   assert.match(html, /Your 2026,/i);
   assert.match(html, /in photos\./i);
   assert.match(html, /Start your recap/i);
-  assert.match(html, /Try a sample/i);
+  assert.match(html, /hero\/2026-motion\.webp/i);
+  assert.doesNotMatch(html, /<video\b/i);
+  assert.doesNotMatch(html, /Try a sample|See a sample|sample photos/i);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|Starter Project/i);
 });
 

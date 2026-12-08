@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { X, Plus, Play, Pause, Check, ChevronDown, ImagePlus, FolderOpen, LoaderCircle } from 'lucide-react';
+import { YearHero } from './year-hero';
 import { createStoryProject } from './lib/story-engine';
 import { loadLatestLocalProject, saveLocalProject } from './lib/local-project-store';
 import { isSupported, readMediaDescriptor } from './lib/browser-import';
@@ -14,10 +15,7 @@ import type { LocalAssetManifest, OutputRatio, StoryBeat, StoryProject } from '.
 type UserSummary = { displayName: string; email: string } | null;
 type DialogName = 'photos' | 'about' | 'edit' | null;
 const DEFAULT_SONG = { name: 'Piano', url: '/audio/piano.mp3', builtin: true };
-const SAMPLE = [
-  { name: 'Coast', url: '/sample/coast.webp', date: '2026-07-12T12:00:00Z', width: 1100, height: 729 },
-  { name: 'Picnic', url: '/sample/picnic.webp', date: '2026-08-18T12:00:00Z', width: 1100, height: 739 },
-];
+
 
 export function KapchagiStudio({ user }: { user: UserSummary }) {
   const [project, setProject] = useState<StoryProject | null>(null);
@@ -117,12 +115,6 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     } catch (error) { setNotice(error instanceof Error ? error.message : 'These files could not be opened. Please try again.'); }
     finally { setBusy(''); }
   }
-  function loadSample() {
-    const demoAssets: LocalAssetManifest[] = SAMPLE.map((item, index) => ({ id: `sample-${index}`, name: item.name, source: 'demo', kind: 'image', mimeType: 'image/webp', size: 0, captureTime: item.date, width: item.width, height: item.height, durationMs: 0, previewUrl: item.url, color: '#75836a', tags: [], qualityScore: 1, eventId: `sample-${index}`, quarter: 3 }));
-    const next = createStoryProject(demoAssets, 2026, Intl.DateTimeFormat().resolvedOptions().timeZone);
-    setAssets(demoAssets); setProject(next); setSelected(0); setExcluded(0); invalidate(); setNotice('');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
   async function restore() {
     try {
       const saved = await loadLatestLocalProject();
@@ -190,22 +182,15 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
           <div className="hero-copy">
             <h1>Your 2026,<br/>in photos.</h1>
             <p>A scrapbook from your camera roll.</p>
-            <div className="hero-actions"><button className="button primary" disabled={!!busy} onClick={() => setDialog('photos')}>Start your recap</button><button className="underlined" disabled={!!busy} onClick={loadSample}>Try a sample</button></div>
+            <div className="hero-actions"><button className="button primary" disabled={!!busy} onClick={() => setDialog('photos')}>Start your recap</button></div>
           </div>
-          <div className={`photo-collage ${dragging ? 'dragging' : ''}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); void importFiles([...event.dataTransfer.files]); }}>
-            <figure className="photo-print print-coast"><span className="paper-tape"/>
-              {/* Static sample images are already compressed and served locally. */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/sample/coast.webp" width="1100" height="733" alt="A quiet afternoon by the sea" fetchPriority="high"/><figcaption>by the sea</figcaption></figure>
-            <figure className="photo-print print-picnic">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/sample/picnic.webp" width="1100" height="733" alt="Friends sharing a picnic in the park"/><figcaption>an ordinary sunday</figcaption></figure>
-            <span className="sample-note">sample photos</span>
+          <div className={`year-drop ${dragging ? 'dragging' : ''}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); void importFiles([...event.dataTransfer.files]); }}>
+            <YearHero/>
           </div>
         </section>
         <section className="start-section" data-reveal aria-labelledby="start-title">
           <div><h2 id="start-title">Photos. Music. Done.</h2><p>From January 1 to your latest photo.</p></div>
-          <div className="start-options"><button onClick={() => setDialog('photos')}>Choose photos <Plus size={20}/></button><button onClick={loadSample}>See a sample <Play size={18}/></button></div>
+          <div className="start-options"><button onClick={() => setDialog('photos')}>Choose photos <Plus size={20}/></button></div>
         </section>
       </> : <section className="scrapbook" aria-label="Scrapbook editor">
         <div className="scrapbook-heading"><div><h1>Your 2026.</h1><p>{sample ? 'Sample scrapbook' : `${assets.length} photos & videos`}</p></div><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add photos</button></div>
@@ -232,7 +217,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     </main>
     <footer className="site-footer"><span>kapchagi © 2026</span></footer>
     {dialog === 'photos' && <Modal title="Your photos" onClose={() => { if (busy) aborter.current?.abort(); setDialog(null); }}><p className="modal-intro">January 1, 2026 to your latest photo.</p><div className="source-choices"><button disabled={!!busy} onClick={() => fileInput.current?.click()}><ImagePlus size={23}/><span>This device</span><Plus size={18}/></button><button disabled={!!busy} onClick={() => void connectGoogle()}><GoogleMark/><span>Google Photos</span><Plus size={18}/></button><button className="folder-choice" disabled={!!busy} onClick={() => folderInput.current?.click()}><FolderOpen size={23}/><span>A folder / Google Takeout</span><Plus size={18}/></button></div><p className="small-note">Camera photos and videos only. Screenshots are skipped.</p>{pickerUrl && <div className="google-picking" role="status"><p>{busy}</p><a className="button primary" href={pickerUrl} target="_blank" rel="noreferrer">Open Google Photos</a><p className="small-note">Choose your 2026 photos, tap Done, then return here.</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{busy && !pickerUrl && <div className="google-picking" role="status"><p>{busy} · {progress}%</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{googleConnected && !busy && <button className="underlined disconnect-google" onClick={() => void disconnectGoogle()}>Disconnect Google Photos</button>}{!user && <a className="underlined sign-in" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>}{notice && <p className="inline-notice" role="status">{notice}</p>}</Modal>}
-    {dialog === 'about' && <Modal title="Kapchagi" onClose={() => setDialog(null)}><p>A yearly recap from your own photos and music.</p><p>Choose photos from 2026, adjust the selection, and save a video. Highlights and the finished video are created on your device.</p><p className="small-note">Google shares only the photos you select. You can disconnect it in the photo chooser.</p><div className="credits"><p>Design reference: <a href="https://rumahjaime.com" target="_blank" rel="noreferrer">Rumah Jaime</a></p><p>Sample photos: <a href="https://unsplash.com/photos/a-group-of-people-sitting-on-the-grass-T6u2WbHBHuA" target="_blank" rel="noreferrer">Yifei Wong</a> & <a href="https://unsplash.com/photos/a-view-of-the-ocean-from-the-shore-of-a-beach-p6jlhK4K41g" target="_blank" rel="noreferrer">Megan Nixon</a></p><p>Type: Kalam & Gaegu. Included music: original instrumental.</p></div></Modal>}
+    {dialog === 'about' && <Modal title="Kapchagi" onClose={() => setDialog(null)}><p>Kapchagi uses AI to pick out highlights from your photos and turn them into a yearbook-style video keepsake.</p><p>Choose the moments and music you love, make it your own, and look back on your year.</p></Modal>}
     {dialog === 'edit' && activeBeat && activeAsset && <Modal title="Edit photo" onClose={() => setDialog(null)}><div className="edit-photo"><Media asset={activeAsset}/></div><label className="field-label" htmlFor="caption">Caption <span>optional</span></label><input id="caption" value={activeBeat.caption} maxLength={56} placeholder="Add a caption" onChange={event => editBeat({ caption: event.target.value })}/><label className="field-label" htmlFor="crop">Crop position</label><input id="crop" type="range" min="0" max="100" value={ratio === 'portrait' ? activeBeat.cropPortrait.x : activeBeat.cropLandscape.x} onChange={event => { const key = ratio === 'portrait' ? 'cropPortrait' : 'cropLandscape'; editBeat({ [key]: { ...activeBeat[key], x: Number(event.target.value) } }); }}/>{activeAsset.kind === 'video' && <label className="checkbox"><input type="checkbox" checked={activeBeat.originalAudio} onChange={event => editBeat({ originalAudio: event.target.checked })}/>Keep the clip’s sound</label>}<div className="edit-actions"><button className="underlined" onClick={() => { setProject(value => value && { ...value, revision: value.revision + 1, beats: value.beats.filter(beat => beat.id !== activeBeat.id) }); setSelected(0); invalidate(); setDialog(null); }}>Remove photo</button><button className="button primary" onClick={() => setDialog(null)}>Done <Check size={16}/></button></div></Modal>}
     <input ref={fileInput} type="file" className="hidden-input" multiple accept="image/*,video/*,.heic,.heif" onChange={event => { void importFiles([...event.target.files || []]); event.target.value = ''; }}/>
     <input ref={folderInput} type="file" className="hidden-input" multiple accept="image/*,video/*,.heic,.heif" onChange={event => { void importFiles([...event.target.files || []]); event.target.value = ''; }}/>
