@@ -1,8 +1,8 @@
 # Home-screen scenery film
 
-The silent 24-second loop uses 48 licensed scenery photographs: Asian landscapes and city lights, Swiss mountains and lakes, plants, flowers, and fireworks. No personal recap photos appear in these assets. Thirty-two unique tiles are visible at once; crossfades only introduce a photo that is not already on screen. The schedule retraces its swaps to return seamlessly to its initial arrangement.
+The silent 24-second loop uses 48 licensed scenery photographs: Shanghai, Seoul, Tokyo, New York, Los Angeles, Bern, Paris, Singapore, Sydney and Mexico City, alongside Asian landscapes, Swiss mountains and lakes, plants, flowers, and fireworks. No personal recap photos appear in these assets. Thirty-two unique tiles are visible at once; crossfades only introduce a photo that is not already on screen. The schedule retraces its swaps to return seamlessly to its initial arrangement.
 
-`2026-scenery-motion.webp` is the automatic animation. It uses an image element so iOS cannot add a video play overlay. The picture element selects `2026-scenery.webp` for reduced motion. `2026-mask.svg` clips both to the numerals, allowing the page background to show through. `2026-scenery.mp4` is the source film. New filenames prevent reuse of cached personal-photo assets.
+`2026-world-motion.webp` is the automatic animation. It uses an image element so iOS cannot add a video play overlay. The picture element selects `2026-world.webp` for reduced motion. `2026-mask.svg` clips both to the numerals, allowing the page background to show through. `2026-world.mp4` is the source film. New filenames prevent reuse of cached personal-photo assets.
 
 Photo sources, authors and licenses are listed in [CREDITS.md](CREDITS.md) and the machine-readable [scenery-sources.json](scenery-sources.json). The resulting media is CC BY-SA 4.0; this does not change the application's code license. Source images were visually reviewed and checked for duplicates.
 
