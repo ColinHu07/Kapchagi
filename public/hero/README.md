@@ -1,7 +1,9 @@
-# Home-screen photo film
+# Home-screen scenery film
 
-The silent loop uses 72 distinct images from the owner's saved iPhone recap (48 photos and 24 video stills). Thirty-two unique tiles are displayed at once. Crossfades only bring in an image that is not on screen, and the schedule returns to the initial arrangement for a seamless loop. Source files were checked for exact and near duplicates.
+The silent 24-second loop uses 48 licensed scenery photographs: Asian landscapes and city lights, Swiss mountains and lakes, plants, flowers, and fireworks. No personal recap photos appear in these assets. Thirty-two unique tiles are visible at once; crossfades only introduce a photo that is not already on screen. The schedule retraces its swaps to return seamlessly to its initial arrangement.
 
-`2026-motion.webp` is the automatic 30-second animation. The home screen uses an animated image rather than a media player, so iOS cannot add a center play overlay. The picture element selects the static `2026.webp` for reduced-motion preferences. `2026-mask.svg` clips both to the numerals so the page background shows through. The MP4 is retained as the source film.
+`2026-scenery-motion.webp` is the automatic animation. It uses an image element so iOS cannot add a video play overlay. The picture element selects `2026-scenery.webp` for reduced motion. `2026-mask.svg` clips both to the numerals, allowing the page background to show through. `2026-scenery.mp4` is the source film. New filenames prevent reuse of cached personal-photo assets.
 
-Private recap data and source previews remain in ignored local `outputs/2026-hero/`. Only the finished animation, source film, poster and vector mask are bundled. The existing hosted site remains owner-private. The renderer and scheduling tests are in `scripts/` in the app workspace.
+Photo sources, authors and licenses are listed in [CREDITS.md](CREDITS.md) and the machine-readable [scenery-sources.json](scenery-sources.json). The resulting media is CC BY-SA 4.0; this does not change the application's code license. Source images were visually reviewed and checked for duplicates.
+
+The downloaded originals, resized render inputs and plan live in ignored `outputs/scenery-hero/`. The public source manifest allows the inputs to be downloaded again without any private photo library. `scripts/mosaic-plan.mjs` produces the unique-image schedule; `scripts/render-year-hero.swift` renders a JSON plan with an ordered `files` array. Crop the renderer's 1440×900 output to `1320:600:60:150`, encode H.264 at 24 fps, and encode the animation at 12 fps and 880×400. The static poster is the first full-resolution frame.

@@ -1,5 +1,5 @@
-// Render the home-screen film from explicitly selected recap previews.
-// Usage: render-year <private-plan.json> | ffmpeg -f rawvideo -pixel_format rgba -video_size 1440x900 -framerate 24 -i - -vf crop=1320:600:60:150 ...
+// Render the home-screen film from selected, licensed scenery photos.
+// Usage: render-year <plan.json> | ffmpeg -f rawvideo -pixel_format rgba -video_size 1440x900 -framerate 24 -i - -vf crop=1320:600:60:150 ...
 import AppKit
 import ImageIO
 
