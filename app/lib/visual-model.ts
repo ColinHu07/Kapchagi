@@ -50,5 +50,11 @@ export function hashDistance(a: string, b: string) {
 }
 export function similarImages(a: VisualAssessment, b: VisualAssessment, timeApart: number) {
   if (a.fingerprint && a.fingerprint === b.fingerprint) return true;
-  return timeApart < 48 * 60 * 60 * 1000 && hashDistance(a.perceptualHash, b.perceptualHash) <= 7 && cosine(a.embedding, b.embedding) > 0.985;
+  const hash = hashDistance(a.perceptualHash, b.perceptualHash);
+  const similarity = cosine(a.embedding, b.embedding);
+  // Group the same moment despite small changes in pose, framing, or expression.
+  // Broader time windows require much stronger visual agreement.
+  if (timeApart <= 30 * 60 * 1000) return (similarity >= 0.90 && hash <= 24) || (similarity >= 0.86 && hash <= 16);
+  if (timeApart <= 3 * 60 * 60 * 1000) return similarity >= 0.93 && hash <= 18;
+  return timeApart < 48 * 60 * 60 * 1000 && similarity >= 0.97 && hash <= 12;
 }

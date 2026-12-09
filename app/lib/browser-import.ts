@@ -37,7 +37,7 @@ export async function readMediaDescriptor(file: File, id: string, previewUrl: st
       height = metadata.height;
       durationMs = metadata.durationMs;
     } else {
-      const metadata = await readImageMetadata(previewUrl);
+      const metadata = await readImageMetadata(file, previewUrl);
       width = metadata.width;
       height = metadata.height;
     }
@@ -59,11 +59,18 @@ export async function readMediaDescriptor(file: File, id: string, previewUrl: st
   };
 }
 
-function readImageMetadata(url: string) {
+async function readImageMetadata(file: File, url: string) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    try { return { width: bitmap.width, height: bitmap.height }; }
+    finally { bitmap.close(); }
+  } catch { /* Some HEIC implementations require the image element. */ }
   return new Promise<{ width: number; height: number }>((resolve, reject) => {
     const image = new Image();
-    image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
-    image.onerror = reject;
+    const cleanup = () => { clearTimeout(timer); image.onload = null; image.onerror = null; image.removeAttribute('src'); };
+    const timer = setTimeout(() => { cleanup(); reject(new Error('Photo could not be opened.')); }, 20000);
+    image.onload = () => { const result = { width: image.naturalWidth, height: image.naturalHeight }; cleanup(); resolve(result); };
+    image.onerror = () => { cleanup(); reject(new Error('Photo format is not supported.')); };
     image.src = url;
   });
 }
@@ -71,13 +78,15 @@ function readImageMetadata(url: string) {
 function readVideoMetadata(url: string) {
   return new Promise<{ width: number; height: number; durationMs: number }>((resolve, reject) => {
     const video = document.createElement("video");
+    const cleanup = () => { clearTimeout(timer); video.onloadedmetadata = null; video.onerror = null; video.pause(); video.removeAttribute('src'); video.load(); };
+    const timer = setTimeout(() => { cleanup(); reject(new Error('Clip could not be opened.')); }, 20000);
     video.preload = "metadata";
-    video.onloadedmetadata = () => resolve({
+    video.onloadedmetadata = () => { const result = {
       width: video.videoWidth,
       height: video.videoHeight,
       durationMs: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : 0,
-    });
-    video.onerror = reject;
+    }; cleanup(); resolve(result); };
+    video.onerror = () => { cleanup(); reject(new Error('Video format is not supported.')); };
     video.src = url;
   });
 }

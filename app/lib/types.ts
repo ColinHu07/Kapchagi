@@ -1,4 +1,5 @@
 import type { VisualAssessment } from './visual-model';
+import type { ImportReport } from './import-report';
 export type AssetKind = "image" | "video";
 export type OutputRatio = "landscape" | "portrait";
 export type RenderStatus =
@@ -21,6 +22,8 @@ export interface LocalAssetManifest {
   height: number;
   durationMs: number;
   previewUrl?: string;
+  mediaKey?: string;
+  previewIsImage?: boolean;
   color: string;
   tags: string[];
   qualityScore: number;
@@ -75,6 +78,8 @@ export interface StoryProject {
   revision: number;
   chapters: StoryChapter[];
   beats: StoryBeat[];
+  importReport?: ImportReport;
+  selectionVersion?: number;
 }
 
 export interface RenderJob {

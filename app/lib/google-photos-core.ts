@@ -1,3 +1,4 @@
+import type { SkipReason } from './import-report';
 import { EncryptJWT, jwtDecrypt, base64url } from 'jose';
 
 export const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly';
@@ -24,14 +25,17 @@ export function validatePickerUrl(value: string) {
   if (url.protocol !== 'https:' || url.hostname !== 'photos.google.com' || url.port || url.username || url.password) throw new GooglePhotoError('invalid_picker', 'Google returned an unsupported picker address.', 502);
   return url.href.replace(/\/$/, '') + '/autoclose';
 }
-export function googleItemEligible(item: PickedItem) {
+export function googleItemEligible(item: PickedItem) { return !googleItemSkipReason(item); }
+export function googleItemSkipReason(item: PickedItem): SkipReason | undefined {
   const file = item.mediaFile;
   const date = Date.parse(item.createTime);
-  if (!file || !Number.isFinite(date) || date < Date.UTC(2026, 0, 1) || date > Date.now()) return false;
-  if (/screen[ _-]?(?:shot|record)/i.test(file.filename || '')) return false;
+  if (!Number.isFinite(date) || date < Date.UTC(2026, 0, 1) || date >= Date.UTC(2027, 0, 1)) return 'date';
+  if (!file) return 'unsupported';
+  if (/screen[ _-]?(?:shot|record)/i.test(file.filename || '')) return 'screenshot';
   const metadata = file.mediaFileMetadata;
-  if (item.type === 'VIDEO') return !metadata?.videoMetadata?.processingStatus || metadata.videoMetadata.processingStatus === 'READY';
-  return item.type === 'PHOTO' && !!(metadata?.cameraMake || metadata?.cameraModel);
+  if (item.type === 'VIDEO') return !metadata?.videoMetadata?.processingStatus || metadata.videoMetadata.processingStatus === 'READY' ? undefined : 'unsupported';
+  if (item.type !== 'PHOTO') return 'unsupported';
+  if (!metadata?.cameraMake && !metadata?.cameraModel) return 'camera';
 }
 export async function seal(payload: Record<string, unknown>, key: string, subject: string, purpose: string, seconds?: number) {
   const jwt = new EncryptJWT(payload).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' }).setSubject(subject).setAudience(`kapchagi:${purpose}`).setIssuedAt();

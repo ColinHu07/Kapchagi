@@ -5,14 +5,23 @@
 Google Photos and local imports use a browser-local CLIP model to find visual
 highlights: friends, celebrations, activities, outings, animals, and scenery.
 Documents, routine classroom/work scenes, ordinary objects, uncertain matches,
-and close duplicates are left out. Camera metadata and the January 1, 2026–now
-date filter run first. The model cannot know what a moment means to you: **Review
+and close duplicates are left out. Near-duplicate grouping is stricter within the
+same moment and more conservative across different days. Camera metadata and a
+2026 calendar-year filter run first, without relying on the server clock. The
+recap covers January 1 to the latest photo in the imported selection. The model
+cannot know what a moment means to you: **Review
 photos** lets you include or remove anything without deleting originals.
 
 The first analysis downloads about 110 MB of model/runtime files; subsequent runs
 use the browser cache when available. No paid ChatGPT plan or AI API key is needed,
 and photo pixels are not sent to a model server. Slow devices and very large
-imports take longer; cancellation preserves imported photos and completed results.
+imports take longer. Imported media is stored in browser IndexedDB; only small
+320px previews and the active original are kept for display. Google imports
+checkpoint after each file, retry transient failures, and can resume while the
+Google selection is valid. Individual web downloads are limited to 64 MB.
+Import details separate the original selection, metadata filters, downloaded
+files, failed files, and pending files. Missing camera metadata is reported
+separately: it does not prove an image is a screenshot.
 Google still requires explicitly selecting photos in its picker (up to 2,000 per
 selection). On desktop, click the first and Shift-click the last photo in a range.
 
@@ -116,14 +125,14 @@ The web app uses the same handwritten paper design as the desktop, with responsi
 - Review highlights across the imported range, crop photos, add optional captions, and remove scenes.
 - Choose a song or the bundled original instrumental. Preview its audio before rendering.
 - Export an actual 720p video entirely in the browser, with a small camera movement, dissolves, and cuts aligned to a detected musical pulse when available. Export uses MP4 where supported, otherwise WebM. Keep the tab open during the real-time render.
-- Draft edits are stored in IndexedDB. Original local files must be selected again after reopening. Sample projects never replace a saved personal draft.
+- Draft edits are stored in IndexedDB. New imports include locally cached media and reopen without reselecting originals, unless browser storage has been cleared. Older metadata-only drafts require one reimport. Sample projects never replace a saved personal draft.
 - The web interface uses local visual AI selection with chronological pacing. The desktop app keeps its separate ChatGPT integration.
 
 Google Photos web import uses the official Picker API and a separate Web application OAuth client. Each signed-in user has their own encrypted connection, bound to the Site user ID. Google access/refresh tokens stay server-side in D1, encrypted with AES-256-GCM. Picker sessions are checked against the user and connection version; media requests require encrypted, expiring tickets. Media bytes are streamed into the browser, not persisted in server object storage. Only the photos explicitly selected in Google's picker are available; full-library background access is not supported.
 
 The developer configures `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_TOKEN_ENCRYPTION_KEY` (random 32-byte base64url key) and `GOOGLE_REDIRECT_URI` through Sites environment variables. Register exactly `https://kapchagi.colin-hu2007.chatgpt.site/api/google-photos/callback` with the Google Web client, enable Photos Picker API, and keep test users on the Google consent screen while in testing mode. End users only sign in and choose photos. No developer credentials or desktop tokens are included in source. Google consent can be cancelled, connections can be removed, and expired authorization requests a fresh connection.
 
-Use `node --test tests/google-photos.test.mjs` after the build to run the isolated OAuth/picker integration checks with synthetic users and a SQLite D1 adapter.
+Use `node --test tests/import-recovery.test.mjs tests/google-photos.test.mjs` after the build to run the isolated OAuth/picker integration checks with synthetic users and a SQLite D1 adapter.
 
 ### Development and checks
 

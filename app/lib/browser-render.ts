@@ -1,5 +1,6 @@
 import type { LocalAssetManifest, OutputRatio, StoryBeat } from './types';
 import { filmTimeline } from './film-timeline';
+import { openAssetMedia } from './media-store';
 
 export type BrowserFilm = { url: string; extension: string; duration: number; blob: Blob };
 
@@ -30,6 +31,7 @@ export async function renderBrowserFilm(options: {
   destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
   const videos: HTMLVideoElement[] = [];
   const bitmaps: ImageBitmap[] = [];
+  const releases = new Map<number, () => void>();
   let source: AudioBufferSourceNode | null = null;
   let recorder: MediaRecorder | null = null;
   let frame = 0;
@@ -56,7 +58,7 @@ export async function renderBrowserFilm(options: {
     const timeline = filmTimeline(selected.length, total, pulse);
     const scenes: { beat: StoryBeat; asset: LocalAssetManifest; media?: CanvasImageSource; start: number; end: number; transition: number }[] = selected.map((beat, index) => {
       const asset = byId.get(beat.assetId);
-      if (!asset?.previewUrl) throw new Error('Some photos need to be selected again before exporting.');
+      if (!asset?.previewUrl && !asset?.mediaKey) throw new Error('Some photos need to be selected again before exporting.');
       return { beat, asset, ...timeline[index] };
     });
     const preparing = new Map<number, Promise<void>>();
@@ -66,13 +68,16 @@ export async function renderBrowserFilm(options: {
       const promise = (async () => {
       const { beat, asset } = scenes[index];
       check();
+      const original = await openAssetMedia(asset);
+      releases.set(index, original.release);
+      if (disposed) { original.release(); check(); }
       let media: CanvasImageSource;
       if (asset.kind === 'video') {
         const video = document.createElement('video');
         video.playsInline = true;
         video.preload = 'auto';
         video.loop = true;
-        video.src = asset.previewUrl!;
+        video.src = original.url;
         videos.push(video);
         await new Promise<void>((resolve, reject) => {
           const timeout = setTimeout(() => reject(new Error(`Cannot open ${asset.name}. Try exporting this clip as MP4 first.`)), 15000);
@@ -85,7 +90,7 @@ export async function renderBrowserFilm(options: {
         context.createMediaElementSource(video).connect(gain).connect(destination);
         media = video;
       } else {
-        const imageResponse = await fetch(asset.previewUrl!, { signal: options.signal });
+        const imageResponse = await fetch(original.url, { signal: options.signal });
         const imageBlob = await imageResponse.blob();
         try {
           const scale = Math.min(1, 1600 / Math.max(asset.width || 1600, asset.height || 1200));
@@ -96,6 +101,7 @@ export async function renderBrowserFilm(options: {
         } catch { throw new Error(`Cannot decode ${asset.name}. Try a JPEG copy.`); }
       }
       scenes[index].media = media;
+      if (asset.kind === 'image') { original.release(); releases.delete(index); }
       })();
       preparing.set(index, promise);
       return promise;
@@ -167,6 +173,7 @@ export async function renderBrowserFilm(options: {
             const old = scenes[index - 2];
             if (old?.media instanceof ImageBitmap) { old.media.close(); old.media = undefined; }
             if (old?.media instanceof HTMLVideoElement) { old.media.pause(); old.media.removeAttribute('src'); old.media.load(); old.media = undefined; }
+            releases.get(index - 2)?.(); releases.delete(index - 2);
             void prepare(index + 2).catch(() => { cancelReason = 'A photo or clip could not be opened. Please retry the export.'; });
             const video = scenes[index].media;
             if (video instanceof HTMLVideoElement) {
@@ -198,6 +205,7 @@ export async function renderBrowserFilm(options: {
     videos.forEach(video => { video.pause(); video.removeAttribute('src'); video.load(); });
     stream.getTracks().forEach(track => track.stop());
     bitmaps.forEach(bitmap => bitmap.close());
+    releases.forEach(release => release());
     await context.close();
   }
 }

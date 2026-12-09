@@ -21,8 +21,8 @@ export async function saveLocalProject(
   await new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(STORE_NAME, "readwrite");
     transaction.objectStore(STORE_NAME).put(payload, project.id);
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error);
+    transaction.oncomplete = () => { db.close(); resolve(); };
+    transaction.onerror = transaction.onabort = () => { db.close(); reject(transaction.error); };
   });
 }
 
@@ -34,9 +34,9 @@ export async function loadLatestLocalProject(): Promise<PersistedLocalProject | 
       const projects = (request.result as PersistedLocalProject[]).sort((a, b) =>
         b.savedAt.localeCompare(a.savedAt),
       );
-      resolve(projects[0] ?? null);
+      db.close(); resolve(projects[0] ?? null);
     };
-    request.onerror = () => reject(request.error);
+    request.onerror = () => { db.close(); reject(request.error); };
   });
 }
 
@@ -44,8 +44,8 @@ export async function deleteLocalProject(projectId: string) {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const request = db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).delete(projectId);
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => { db.close(); resolve(); };
+    request.onerror = () => { db.close(); reject(request.error); };
   });
 }
 

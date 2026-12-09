@@ -1,6 +1,7 @@
 import type { LocalAssetManifest } from './types';
 import { VISUAL_VERSION, type VisualAssessment } from './visual-model';
 import VisualWorker from '../workers/visual.worker?worker';
+import { openAssetMedia } from './media-store';
 
 type Progress = (message: string) => void;
 // Only local, versioned image features are cached; the model never uploads pixels.
@@ -41,7 +42,14 @@ function waitMedia(target: HTMLImageElement | HTMLVideoElement, event: string, s
 }
 
 async function frames(asset: LocalAssetManifest, signal: AbortSignal) {
-  if (!asset.previewUrl) throw new Error('Add the original files again to find highlights.');
+  // CLIP consumes 224px images. Analyze the saved thumbnail instead of decoding
+  // every full-resolution original a second time while walking a large library.
+  if (asset.kind === 'image' && asset.previewIsImage && asset.previewUrl) return captureFrames(asset, signal);
+  const media = await openAssetMedia(asset);
+  try { return await captureFrames({ ...asset, previewUrl: media.url }, signal); }
+  finally { media.release(); }
+}
+async function captureFrames(asset: LocalAssetManifest, signal: AbortSignal) {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const capture = (media: CanvasImageSource, width: number, height: number) => {
@@ -53,7 +61,7 @@ async function frames(asset: LocalAssetManifest, signal: AbortSignal) {
   if (asset.kind === 'image') {
     const image = new Image();
     try { await waitMedia(image, 'load', signal, () => { image.src = asset.previewUrl!; }); return [capture(image, image.naturalWidth, image.naturalHeight)]; }
-    finally { image.removeAttribute('src'); }
+    finally { image.removeAttribute('src'); canvas.width = canvas.height = 0; }
   }
   const video = document.createElement('video'); video.muted = true; video.playsInline = true; video.preload = 'auto';
   try {
@@ -65,7 +73,7 @@ async function frames(asset: LocalAssetManifest, signal: AbortSignal) {
       samples.push(capture(video, video.videoWidth, video.videoHeight));
     }
     return samples;
-  } finally { video.pause(); video.removeAttribute('src'); video.load(); }
+  } finally { video.pause(); video.removeAttribute('src'); video.load(); canvas.width = canvas.height = 0; }
 }
 
 async function identify(frame: ImageData) {
@@ -76,6 +84,7 @@ async function identify(frame: ImageData) {
   const small = document.createElement('canvas'); small.width = 9; small.height = 8;
   const ctx = small.getContext('2d', { willReadFrequently: true })!; ctx.drawImage(source, 0, 0, 9, 8);
   const pixels = ctx.getImageData(0, 0, 9, 8).data;
+  source.width = source.height = small.width = small.height = 0;
   const gray = (i: number) => pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114;
   let bits = '';
   for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bits += gray((y * 9 + x) * 4) > gray((y * 9 + x + 1) * 4) ? '1' : '0';

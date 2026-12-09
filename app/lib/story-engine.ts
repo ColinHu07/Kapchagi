@@ -5,6 +5,7 @@ import type {
   StoryProject,
 } from "./types";
 import { similarImages, VISUAL_VERSION } from './visual-model';
+export const SELECTION_VERSION = 2;
 
 const ACCENTS = ["#80563d", "#65704d", "#9b8a6f", "#6e7566"];
 const QUARTER_COPY = [
@@ -72,6 +73,8 @@ export function createStoryProject(
     revision: (previous?.revision ?? 0) + 1,
     chapters,
     beats,
+    importReport: previous?.importReport,
+    selectionVersion: SELECTION_VERSION,
   };
 }
 

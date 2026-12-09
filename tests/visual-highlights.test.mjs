@@ -55,3 +55,13 @@ test('classifier rejects stronger document evidence and uncertain matches',()=>{
  assert.equal(classifyImage([1,1],bank,'a','').eligible,false);
  assert.equal(classifyImage([1,0.1],bank,'a','').eligible,true);
 });
+
+test('same-moment pose and framing variations group without merging unrelated scenes',()=>{
+ const a={...photo('a','2026-01-01').visual,perceptualHash:'0000000000000000',embedding:[100,0]};
+ const pose={...a,fingerprint:'pose',perceptualHash:'fffff30000000000',embedding:[92,39]};
+ const angle={...a,fingerprint:'angle',perceptualHash:'ff00000000000000',embedding:[89,46]};
+ assert.equal(similarImages(a,pose,30000),true);
+ assert.equal(similarImages(a,angle,90000),true);
+ assert.equal(similarImages(a,{...angle,embedding:[0,100]},90000),false);
+ assert.equal(similarImages(a,angle,7*24*3600*1000),false);
+});

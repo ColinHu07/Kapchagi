@@ -1,10 +1,13 @@
 import { readMediaDescriptor } from './browser-import';
 import { analyzeMedia } from './analyze-media';
 import type { LocalAssetManifest } from './types';
+import { emptyImportReport, newestCapture, type ImportReport } from './import-report';
+import { runImportQueue, type GoogleImportJob, type GoogleItem } from './google-import-queue';
+import { importJob } from './google-import-store';
+import { saveMedia, storedMedia, makeThumbnail } from './media-store';
 import { flowKey, flowUrl, googleJson, readFlow, type Picker } from './google-picker-flow';
 export { googleJson } from './google-picker-flow';
 
-type GoogleItem = { id: string; name: string; type: 'PHOTO' | 'VIDEO'; captureTime: string; width: number; height: number; camera: string; contentUrl: string };
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     const abort = () => { clearTimeout(timer); reject(new DOMException('Cancelled', 'AbortError')); };
@@ -12,17 +15,15 @@ function pause(ms: number, signal: AbortSignal) {
     signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort();
   });
 }
-export async function pickGooglePhotos(options: {
-  flow: string;
-  popup: Window | null;
+type ImportOptions = {
   signal: AbortSignal;
   progress: (message: string, percent: number) => void;
-  picker: (url: string) => void;
   remember: (url: string) => string;
-}) {
+  onImport: (asset: LocalAssetManifest | undefined, report: ImportReport) => Promise<void>;
+};
+export async function pickGooglePhotos(options: ImportOptions & { flow: string; popup: Window | null; picker: (url: string) => void }) {
   let session: Picker | null = null;
-  const urls: string[] = [];
-  let completed = false;
+  let savedJob = false;
   const { signal, popup, flow } = options;
   try {
     options.progress('Choose photos in Google Photos', 0);
@@ -48,40 +49,102 @@ export async function pickGooglePhotos(options: {
       if (state.pollingConfig?.pollInterval) interval = Math.max(1000, parseFloat(state.pollingConfig.pollInterval) * 1000);
     }
     options.picker(''); options.progress('Reading your selection', 0);
-    const items: GoogleItem[] = []; let pageToken = ''; let skipped = 0;
-    do {
-      const query = pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : '';
-      const page = await googleJson<{ items: GoogleItem[]; skipped: number; nextPageToken: string }>(`/api/google-photos/sessions/${session.id}/media${query}`, { signal });
-      items.push(...page.items); skipped += page.skipped; pageToken = page.nextPageToken;
-    } while (pageToken);
-    if (!items.length) throw new Error('No camera photos or videos from 2026 were selected. Screenshots and photos without camera metadata are skipped.');
-    const assets: LocalAssetManifest[] = [];
-    let failed = 0;
-    for (let index = 0; index < items.length; index++) {
-      signal.throwIfAborted();
-      const item = items[index];
-      options.progress(`Importing ${index + 1} of ${items.length}`, Math.round(index / items.length * 100));
-      try {
-        const response = await fetch(item.contentUrl, { signal, cache: 'no-store' });
-        if (!response.ok) throw new Error('Download failed');
-        const blob = await response.blob();
-        const file = new File([blob], item.name, { type: blob.type || (item.type === 'VIDEO' ? 'video/mp4' : 'image/jpeg'), lastModified: Date.parse(item.captureTime) });
-        const url = options.remember(URL.createObjectURL(blob)); urls.push(url);
-        const descriptor = await readMediaDescriptor(file, `google-${item.id}`, url);
-        if (!descriptor.width || !descriptor.height) { URL.revokeObjectURL(url); failed++; continue; }
-        descriptor.captureTime = item.captureTime; descriptor.camera = item.camera;
-        const [asset] = analyzeMedia([descriptor], 2026);
-        assets.push({ ...asset, source: 'google-photos', previewUrl: url });
-      } catch(error) { if (signal.aborted) throw error; failed++; }
-    }
-    if (!assets.length) throw new Error('The selected files could not be downloaded. Please try a smaller selection or import them from your device.');
-    completed = true;
-    return { assets, skipped, failed };
+    const job = await listSelection(session.id, session.expireTime, signal);
+    if (!job.items.length) throw new Error(`None of the ${job.report.selected} selected files passed the 2026 date and camera filters. Check your selection and its camera metadata.`);
+    await importJob('write', job); savedJob = true;
+    return await downloadSelection(job, options);
   } finally {
-    if (!completed) urls.forEach(url => URL.revokeObjectURL(url));
     options.picker('');
     localStorage.removeItem(flowKey(flow));
     try { if (popup && !popup.closed) popup.close(); } catch { /* Google may isolate the picker window. */ }
-    if (session) await fetch(`/api/google-photos/sessions/${session.id}`, { method: 'DELETE', signal: AbortSignal.timeout(10000) }).catch(() => undefined);
+    if (session && !savedJob) await fetch(`/api/google-photos/sessions/${session.id}`, { method: 'DELETE', signal: AbortSignal.timeout(10000) }).catch(() => undefined);
   }
+}
+
+async function listSelection(sessionId: string, expiresAt: string, signal: AbortSignal): Promise<GoogleImportJob> {
+  const report = emptyImportReport('google-photos');
+  const items: GoogleItem[] = []; let pageToken = '';
+  const seenPages = new Set<string>();
+  do {
+    const query = pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : '';
+    const page = await googleJson<{ items: GoogleItem[]; selected: number; skippedReasons: ImportReport['skipped']; latestSelected?: string; nextPageToken: string }>(`/api/google-photos/sessions/${sessionId}/media${query}`, { signal });
+    items.push(...page.items); report.selected += page.selected;
+    for (const key of Object.keys(report.skipped) as (keyof ImportReport['skipped'])[]) report.skipped[key] += page.skippedReasons[key];
+    report.latestSelected = newestCapture([report.latestSelected, page.latestSelected]);
+    pageToken = page.nextPageToken;
+    if (pageToken && seenPages.has(pageToken)) throw new Error('Google repeated a results page. Please try the selection again.');
+    seenPages.add(pageToken);
+  } while (pageToken);
+  report.eligible = items.length; report.pending = items.length;
+  return { sessionId, expiresAt, items, completed: [], report };
+}
+
+async function downloadBlob(url: string, signal: AbortSignal): Promise<Blob> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    signal.throwIfAborted();
+    try {
+      const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]), cache: 'no-store' });
+      if (!response.ok) {
+        if ([401, 403, 404, 410].includes(response.status)) throw new Error('This download link expired. Retry downloads to refresh it.');
+        throw new Error(`Google download failed (${response.status}).`);
+      }
+      // Bound each transfer as well as aggregate library memory. Large clips stay in Google Photos.
+      const limit = 64 * 1024 * 1024;
+      if (Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw new Error('This file exceeds the 64 MB web import limit. Use a shorter clip.'); }
+      const reader = response.body!.getReader(); const chunks: Uint8Array<ArrayBuffer>[] = []; let size = 0;
+      try {
+        while (true) {
+          const { value, done } = await reader.read(); if (done) break;
+          size += value.byteLength;
+          if (size > limit) { await reader.cancel(); throw new Error('This file exceeds the 64 MB web import limit. Use a shorter clip.'); }
+          chunks.push(value);
+        }
+      } finally { reader.releaseLock(); }
+      return new Blob(chunks, { type: response.headers.get('content-type') || 'application/octet-stream' });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (attempt === 2 || error instanceof Error && /expired|64 MB/.test(error.message)) throw error;
+      await pause(600 * (attempt + 1), signal);
+    }
+  }
+  throw new Error('Download failed.');
+}
+
+async function downloadSelection(job: GoogleImportJob, options: ImportOptions) {
+  const { signal } = options;
+  const report = await runImportQueue(job, {
+    signal, progress: options.progress,
+    checkpoint: async (current, asset) => { await options.onImport(asset, structuredClone(current.report)); await importJob('write', current); },
+    load: async item => {
+      const mediaKey = `google-${item.id}`;
+      const cached = await storedMedia(mediaKey);
+      const blob = cached?.blob ?? await downloadBlob(item.contentUrl, signal);
+      const url = URL.createObjectURL(blob);
+      try {
+        const file = new File([blob], item.name, { type: blob.type, lastModified: Date.parse(item.captureTime) });
+        const descriptor = await readMediaDescriptor(file, mediaKey, url);
+        signal.throwIfAborted();
+        if (!descriptor.width || !descriptor.height) throw new Error('Downloaded, but this photo or video format could not be opened.');
+        descriptor.captureTime = new Date(item.captureTime).toISOString(); descriptor.camera = item.camera;
+        const thumbnail = cached?.thumbnail ?? await makeThumbnail(url, item.type === 'VIDEO' ? 'video' : 'image', signal);
+        if (!cached) await saveMedia(mediaKey, blob, thumbnail);
+        const [asset] = analyzeMedia([descriptor], 2026);
+        return { ...asset, source: 'google-photos', mediaKey, previewIsImage: true, previewUrl: options.remember(URL.createObjectURL(thumbnail)) };
+      } finally { URL.revokeObjectURL(url); }
+    },
+  });
+  if (!report.failed.length) {
+    await importJob('clear');
+    await fetch(`/api/google-photos/sessions/${job.sessionId}`, { method: 'DELETE', signal: AbortSignal.timeout(10000) }).catch(() => undefined);
+  }
+  return report;
+}
+export async function resumeGoogleImport(options: ImportOptions) {
+  const job = await importJob('read');
+  if (!job) throw new Error('No unfinished import on this browser.');
+  if (Date.parse(job.expiresAt) <= Date.now()) throw new Error('Google’s selection has expired. Your downloaded photos are saved; choose the missing photos in Google Photos again.');
+  // Refresh short-lived media URLs before retrying; retain successes and the original counts.
+  const refreshed = await listSelection(job.sessionId, job.expiresAt, options.signal);
+  job.items = refreshed.items; job.report.skipped = refreshed.report.skipped; job.report.selected = refreshed.report.selected; job.report.eligible = refreshed.items.length; job.report.latestSelected = refreshed.report.latestSelected;
+  return downloadSelection(job, options);
 }
