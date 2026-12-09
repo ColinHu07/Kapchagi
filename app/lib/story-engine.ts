@@ -4,6 +4,7 @@ import type {
   StoryChapter,
   StoryProject,
 } from "./types";
+import { similarImages, VISUAL_VERSION } from './visual-model';
 
 const ACCENTS = ["#80563d", "#65704d", "#9b8a6f", "#6e7566"];
 const QUARTER_COPY = [
@@ -17,10 +18,10 @@ export function createStoryProject(
   assets: LocalAssetManifest[],
   year: number,
   timezone: string,
+  seconds = 60,
+  previous?: StoryProject | null,
 ): StoryProject {
-  const eligible = assets
-    .filter((asset) => !asset.duplicateOf)
-    .sort((a, b) => a.captureTime.localeCompare(b.captureTime));
+  const eligible = selectDiverseAssets(assets, Math.min(180, Math.round(seconds * 1.7)));
   const presentQuarters = [...new Set(eligible.map((asset) => asset.quarter))];
   const chapters: StoryChapter[] = presentQuarters.map((quarter) => ({
     id: `chapter-${quarter}`,
@@ -40,12 +41,11 @@ export function createStoryProject(
     });
   }
 
-  const selected = selectDiverseAssets(eligible, 60);
+  const selected = eligible;
   const beats: StoryBeat[] = selected.map((asset, index) => ({
     id: `beat-${asset.id}`,
     assetId: asset.id,
     chapterId: `chapter-${asset.quarter}`,
-    order: index,
     durationMs: asset.kind === "video" ? Math.min(4_800, Math.max(2_600, asset.durationMs || 3_200)) : 2_800,
     trimStartMs: 0,
     caption: "",
@@ -53,46 +53,58 @@ export function createStoryProject(
     originalAudio: asset.kind === "video" && index % 4 === 0,
     cropLandscape: { x: 50, y: 50, zoom: 100 },
     cropPortrait: { x: 50, y: 50, zoom: asset.width > asset.height ? 135 : 105 },
+    ...previous?.beats.find(beat => beat.assetId === asset.id),
+    // Keep edits while updating chronological order after a new selection.
+    order: index,
   }));
 
   const now = new Date().toISOString();
   return {
-    id: crypto.randomUUID(),
+    id: previous?.id ?? crypto.randomUUID(),
     year,
     timezone,
     title: `${year}`,
     theme: "",
     musicTrackId: "warm-static",
     faceGroupingEnabled: false,
-    createdAt: now,
+    createdAt: previous?.createdAt ?? now,
     updatedAt: now,
-    revision: 1,
+    revision: (previous?.revision ?? 0) + 1,
     chapters,
     beats,
   };
 }
 
-function selectDiverseAssets(assets: LocalAssetManifest[], limit: number) {
-  if (assets.length <= limit) return assets;
-  const buckets = new Map<number, LocalAssetManifest[]>();
-  for (const asset of assets) {
-    const bucket = buckets.get(asset.quarter) ?? [];
-    bucket.push(asset);
-    buckets.set(asset.quarter, bucket);
+export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number) {
+  const candidates = assets.filter(asset => !asset.excluded && (asset.manual ||
+    (asset.visual?.version === VISUAL_VERSION && asset.visual.eligible)))
+    .sort((a, b) => Number(!!b.manual) - Number(!!a.manual) || (b.visual?.score ?? 0) - (a.visual?.score ?? 0) || a.captureTime.localeCompare(b.captureTime));
+  const unique: LocalAssetManifest[] = [];
+  for (const asset of candidates) {
+    // A deliberate user choice can override duplicate suppression.
+    if (asset.manual || !unique.some(other => asset.visual && other.visual && similarImages(asset.visual, other.visual, Math.abs(Date.parse(asset.captureTime) - Date.parse(other.captureTime))))) unique.push(asset);
   }
-
-  const picked: LocalAssetManifest[] = [];
-  const perQuarter = Math.ceil(limit / Math.max(1, buckets.size));
-  for (const bucket of buckets.values()) {
-    picked.push(
-      ...bucket
-        .sort((a, b) => b.qualityScore - a.qualityScore)
-        .slice(0, perQuarter),
-    );
+  const picked = unique.filter(asset => asset.manual);
+  const remaining = unique.filter(asset => !asset.manual);
+  const months = new Map<string, number>(), days = new Map<string, number>(), categories = new Map<string, number>();
+  const count = (asset: LocalAssetManifest) => {
+    for (const [map, key] of [[months, asset.captureTime.slice(0, 7)], [days, asset.captureTime.slice(0, 10)], [categories, asset.visual?.label ?? '']] as const) map.set(key, (map.get(key) ?? 0) + 1);
+  };
+  picked.forEach(count);
+  while (picked.length < limit && remaining.length) {
+    const score = (asset: LocalAssetManifest) => {
+      const month = asset.captureTime.slice(0, 7), day = asset.captureTime.slice(0, 10);
+      const monthCount = months.get(month) ?? 0;
+      const dayCount = days.get(day) ?? 0;
+      const categoryCount = categories.get(asset.visual?.label ?? '') ?? 0;
+      return (asset.visual?.score ?? 0) + 24 / (1 + monthCount) + 18 / (1 + dayCount) + 6 / (1 + categoryCount);
+    };
+    let best = 0;
+    for (let i = 1; i < remaining.length; i++) if (score(remaining[i]) > score(remaining[best])) best = i;
+    picked.push(...remaining.splice(best, 1));
+    count(picked[picked.length - 1]);
   }
-  return picked
-    .sort((a, b) => a.captureTime.localeCompare(b.captureTime))
-    .slice(0, limit);
+  return picked.sort((a, b) => a.captureTime.localeCompare(b.captureTime));
 }
 
 export function storyDuration(beats: StoryBeat[]) {

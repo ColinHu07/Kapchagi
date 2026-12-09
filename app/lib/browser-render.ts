@@ -1,4 +1,5 @@
 import type { LocalAssetManifest, OutputRatio, StoryBeat } from './types';
+import { filmTimeline } from './film-timeline';
 
 export type BrowserFilm = { url: string; extension: string; duration: number; blob: Blob };
 
@@ -34,9 +35,10 @@ export async function renderBrowserFilm(options: {
   let frame = 0;
   const interrupted = () => { if (document.hidden) cancelReason = 'Keep this tab open while your video exports.'; };
   let cancelReason = '';
+  let disposed = false;
   document.addEventListener('visibilitychange', interrupted);
   const check = () => {
-    if (options.signal.aborted) throw new DOMException('Export cancelled.', 'AbortError');
+    if (disposed || options.signal.aborted) throw new DOMException('Export cancelled.', 'AbortError');
     if (cancelReason) throw new Error(cancelReason);
   };
   try {
@@ -46,53 +48,61 @@ export async function renderBrowserFilm(options: {
     const music = await context.decodeAudioData(await response.arrayBuffer());
     check();
     const byId = new Map(options.assets.map(asset => [asset.id, asset]));
-    const count = Math.min(options.beats.length, Math.max(1, Math.floor(options.seconds / 3)));
-    const selected = Array.from({ length: count }, (_, index) => options.beats[Math.min(options.beats.length - 1, Math.floor(index * options.beats.length / count))]);
+    const selected = options.beats;
     if (!selected.length) throw new Error('Add at least one photo or video.');
     const total = Math.min(options.seconds, music.duration, selected.length * 4);
     const tempo = findTempo(music);
     const pulse = tempo ? 60 / tempo : 0;
-    let cursor = 0;
-    const scenes: { beat: StoryBeat; asset: LocalAssetManifest; media: CanvasImageSource; start: number; end: number }[] = [];
-    for (let index = 0; index < selected.length; index++) {
-      check();
-      const beat = selected[index];
+    const timeline = filmTimeline(selected.length, total, pulse);
+    const scenes: { beat: StoryBeat; asset: LocalAssetManifest; media?: CanvasImageSource; start: number; end: number; transition: number }[] = selected.map((beat, index) => {
       const asset = byId.get(beat.assetId);
       if (!asset?.previewUrl) throw new Error('Some photos need to be selected again before exporting.');
-      const naturalEnd = (index + 1) * total / selected.length;
-      const snapped = pulse ? Math.round(naturalEnd / pulse) * pulse : naturalEnd;
-      const end = index === selected.length - 1 ? total : Math.max(cursor + 1.5, Math.min(total, snapped));
+      return { beat, asset, ...timeline[index] };
+    });
+    const preparing = new Map<number, Promise<void>>();
+    const prepare = (index: number): Promise<void> => {
+      if (index >= scenes.length || scenes[index].media) return Promise.resolve();
+      if (preparing.has(index)) return preparing.get(index)!;
+      const promise = (async () => {
+      const { beat, asset } = scenes[index];
+      check();
       let media: CanvasImageSource;
       if (asset.kind === 'video') {
         const video = document.createElement('video');
         video.playsInline = true;
         video.preload = 'auto';
         video.loop = true;
-        video.src = asset.previewUrl;
+        video.src = asset.previewUrl!;
         videos.push(video);
         await new Promise<void>((resolve, reject) => {
           const timeout = setTimeout(() => reject(new Error(`Cannot open ${asset.name}. Try exporting this clip as MP4 first.`)), 15000);
           video.onloadeddata = () => { clearTimeout(timeout); resolve(); };
           video.onerror = () => { clearTimeout(timeout); reject(new Error(`Cannot open ${asset.name}.`)); };
         });
+        check();
         const gain = context.createGain();
         gain.gain.value = beat.originalAudio ? 0.65 : 0;
         context.createMediaElementSource(video).connect(gain).connect(destination);
         media = video;
       } else {
-        const imageResponse = await fetch(asset.previewUrl, { signal: options.signal });
+        const imageResponse = await fetch(asset.previewUrl!, { signal: options.signal });
         const imageBlob = await imageResponse.blob();
         try {
           const scale = Math.min(1, 1600 / Math.max(asset.width || 1600, asset.height || 1200));
           const bitmap = await createImageBitmap(imageBlob, { resizeWidth: Math.round((asset.width || 1600) * scale), resizeHeight: Math.round((asset.height || 1200) * scale) });
+          if (disposed || options.signal.aborted) { bitmap.close(); check(); }
           bitmaps.push(bitmap);
           media = bitmap;
         } catch { throw new Error(`Cannot decode ${asset.name}. Try a JPEG copy.`); }
       }
-      scenes.push({ beat, asset, media, start: cursor, end });
-      cursor = end;
-      options.onProgress(Math.round((index + 1) / selected.length * 8));
-    }
+      scenes[index].media = media;
+      })();
+      preparing.set(index, promise);
+      return promise;
+    };
+    // Decode only a few frames ahead, keeping large recaps within mobile memory.
+    await Promise.all([prepare(0), prepare(1), prepare(2)]);
+    options.onProgress(8);
     check();
     await document.fonts.ready;
     source = context.createBufferSource();
@@ -116,7 +126,7 @@ export async function renderBrowserFilm(options: {
       const margin = portrait ? 44 : 72;
       const area = { x: margin, y: margin, w: canvas.width - margin * 2, h: canvas.height - margin * 2 - (scene.beat.caption ? 78 : 30) };
       ctx.fillStyle = '#fffdf6'; ctx.fillRect(area.x - 12, area.y - 12, area.w + 24, area.h + 24);
-      const media = scene.media;
+      const media = scene.media!;
       const mw = media instanceof HTMLVideoElement ? media.videoWidth : (media as ImageBitmap).width;
       const mh = media instanceof HTMLVideoElement ? media.videoHeight : (media as ImageBitmap).height;
       const crop = portrait ? scene.beat.cropPortrait : scene.beat.cropLandscape;
@@ -150,8 +160,14 @@ export async function renderBrowserFilm(options: {
           let index = scenes.findIndex(scene => time < scene.end);
           if (index < 0) index = scenes.length - 1;
           if (active !== index) {
+            if (index > active + 1) throw new Error('This browser could not keep up with the export. Try fewer photos or a longer recap.');
+            if (!scenes[index].media) throw new Error('A photo took too long to load. Please retry the export.');
             if (active >= 0 && scenes[active].media instanceof HTMLVideoElement) (scenes[active].media as HTMLVideoElement).pause();
             active = index;
+            const old = scenes[index - 2];
+            if (old?.media instanceof ImageBitmap) { old.media.close(); old.media = undefined; }
+            if (old?.media instanceof HTMLVideoElement) { old.media.pause(); old.media.removeAttribute('src'); old.media.load(); old.media = undefined; }
+            void prepare(index + 2).catch(() => { cancelReason = 'A photo or clip could not be opened. Please retry the export.'; });
             const video = scenes[index].media;
             if (video instanceof HTMLVideoElement) {
               video.currentTime = scenes[index].beat.trimStartMs / 1000;
@@ -159,7 +175,8 @@ export async function renderBrowserFilm(options: {
             }
           }
           const elapsed = time - scenes[index].start;
-          if (index > 0 && elapsed < 0.45) { draw(scenes[index - 1], time); draw(scenes[index], time, elapsed / 0.45); }
+          const transition = scenes[index].transition;
+          if (index > 0 && elapsed < transition) { draw(scenes[index - 1], time); draw(scenes[index], time, elapsed / transition); }
           else draw(scenes[index], time);
           options.onProgress(8 + Math.floor(time / total * 91));
           frame = requestAnimationFrame(tick);
@@ -173,6 +190,7 @@ export async function renderBrowserFilm(options: {
     options.onProgress(100);
     return { url: URL.createObjectURL(blob), extension: mimeType.startsWith('video/mp4') ? 'mp4' : 'webm', duration: total, blob };
   } finally {
+    disposed = true;
     cancelAnimationFrame(frame);
     document.removeEventListener('visibilitychange', interrupted);
     if (recorder && recorder.state !== 'inactive') recorder.stop();

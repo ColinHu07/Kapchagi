@@ -27,7 +27,7 @@ export function validatePickerUrl(value: string) {
 export function googleItemEligible(item: PickedItem) {
   const file = item.mediaFile;
   const date = Date.parse(item.createTime);
-  if (!file || !Number.isFinite(date) || date < Date.UTC(2026, 0, 1)) return false;
+  if (!file || !Number.isFinite(date) || date < Date.UTC(2026, 0, 1) || date > Date.now()) return false;
   if (/screen[ _-]?(?:shot|record)/i.test(file.filename || '')) return false;
   const metadata = file.mediaFileMetadata;
   if (item.type === 'VIDEO') return !metadata?.videoMetadata?.processingStatus || metadata.videoMetadata.processingStatus === 'READY';

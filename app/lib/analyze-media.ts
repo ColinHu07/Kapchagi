@@ -3,14 +3,10 @@ import type { AnalysisDescriptor, LocalAssetManifest } from "./types";
 const COLORS = ["#df7f65", "#839d78", "#708ea1", "#d2aa63", "#9a7ba6", "#6f8e87"];
 
 export function analyzeMedia(files: AnalysisDescriptor[], year: number): LocalAssetManifest[] {
-  const seen = new Map<string, string>();
   const assets: LocalAssetManifest[] = files.map((file, index) => {
     const date = new Date(file.captureTime);
     const month = Number.isNaN(date.valueOf()) ? index % 12 : date.getMonth();
     const quarter = (Math.floor(month / 3) + 1) as 1 | 2 | 3 | 4;
-    const fingerprint = `${file.name.toLowerCase().replace(/[-_ ]?\d+/g, "")}:${file.size}:${file.width}x${file.height}`;
-    const duplicateOf = seen.get(fingerprint);
-    seen.set(fingerprint, file.id);
 
     return {
       id: file.id,
@@ -25,10 +21,9 @@ export function analyzeMedia(files: AnalysisDescriptor[], year: number): LocalAs
       durationMs: file.durationMs,
       color: COLORS[index % COLORS.length],
       tags: tagsFor(file.name, file.mimeType),
-      qualityScore: qualityFor(file, duplicateOf),
+      qualityScore: qualityFor(file),
       eventId: `${year}-${String(month + 1).padStart(2, "0")}`,
       quarter,
-      duplicateOf,
       locationLabel: file.locationLabel,
       camera: file.camera,
     };

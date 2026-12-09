@@ -1,5 +1,30 @@
 # Kapchagi
 
+## Website highlights
+
+Google Photos and local imports use a browser-local CLIP model to find visual
+highlights: friends, celebrations, activities, outings, animals, and scenery.
+Documents, routine classroom/work scenes, ordinary objects, uncertain matches,
+and close duplicates are left out. Camera metadata and the January 1, 2026–now
+date filter run first. The model cannot know what a moment means to you: **Review
+photos** lets you include or remove anything without deleting originals.
+
+The first analysis downloads about 110 MB of model/runtime files; subsequent runs
+use the browser cache when available. No paid ChatGPT plan or AI API key is needed,
+and photo pixels are not sent to a model server. Slow devices and very large
+imports take longer; cancellation preserves imported photos and completed results.
+Google still requires explicitly selecting photos in its picker (up to 2,000 per
+selection). On desktop, click the first and Shift-click the last photo in a range.
+
+Recap lengths target up to 51, 102, or 153 highlights for 30, 60, or 90 seconds;
+weak photos never fill a quota. Choices stay chronological and favor different
+dates. Manual choices survive reselection. Export includes every reviewed photo,
+with a small look-ahead decode buffer instead of loading every full-size image.
+
+Use `npm run build && npm run start` to check the production worker. Validate with
+`node --test tests/visual-highlights.test.mjs` on Node 24. Model provenance and
+prompt regeneration are documented in [public/ai/README.md](public/ai/README.md).
+
 ## iPhone app
 
 The installed iPhone app is in `mobile/`. It uses PhotoKit to select highlights
@@ -92,7 +117,7 @@ The web app uses the same handwritten paper design as the desktop, with responsi
 - Choose a song or the bundled original instrumental. Preview its audio before rendering.
 - Export an actual 720p video entirely in the browser, with a small camera movement, dissolves, and cuts aligned to a detected musical pulse when available. Export uses MP4 where supported, otherwise WebM. Keep the tab open during the real-time render.
 - Draft edits are stored in IndexedDB. Original local files must be selected again after reopening. Sample projects never replace a saved personal draft.
-- The web interface uses local chronological selection. Desktop ChatGPT selection and encrypted Google sign-in remain available in the desktop app.
+- The web interface uses local visual AI selection with chronological pacing. The desktop app keeps its separate ChatGPT integration.
 
 Google Photos web import uses the official Picker API and a separate Web application OAuth client. Each signed-in user has their own encrypted connection, bound to the Site user ID. Google access/refresh tokens stay server-side in D1, encrypted with AES-256-GCM. Picker sessions are checked against the user and connection version; media requests require encrypted, expiring tickets. Media bytes are streamed into the browser, not persisted in server object storage. Only the photos explicitly selected in Google's picker are available; full-library background access is not supported.
 

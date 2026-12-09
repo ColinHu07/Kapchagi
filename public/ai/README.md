@@ -1,0 +1,21 @@
+# Browser photo selection
+
+Kapchagi runs [Xenova/clip-vit-base-patch32](https://huggingface.co/Xenova/clip-vit-base-patch32)
+(MIT license), revision `6b7c523703ae26e39be4b03774966f8571c7f523`, using
+Transformers.js 3.8.1 and its quantized vision encoder in a Web Worker.
+
+`moments-v1.json` contains normalized text features for the scene descriptions in
+`scripts/visual-prompts.json`. Regenerate with Node 24:
+
+```sh
+node scripts/build-visual-prompts.mjs
+```
+
+The prompt bank contains no user images or personal data. Model files are downloaded
+from Hugging Face and the WASM runtime from jsDelivr. Image pixels remain in the
+browser. Browser storage caches model files and versioned whole-image features;
+it does not identify people or build face profiles.
+
+This is a scene-similarity model, not a measure of personal meaning or a reliable
+emotion detector. Manual review is part of the workflow. Videos are sampled at
+20%, 50%, and 80% of their duration. Close calls are left for the user to include.

@@ -24,6 +24,7 @@
   "dependencies": {
     "@capacitor/core": "8.6.3",
     "@capacitor/ios": "8.6.3",
+    "@huggingface/transformers": "3.8.1",
     "drizzle-orm": "0.45.2",
     "exifr": "^7.1.3",
     "jose": "^6.2.18",

@@ -1,0 +1,141 @@
+[
+  {
+    "id": "people",
+    "kind": "positive",
+    "label": "People together",
+    "prompts": [
+      "A candid photo of friends smiling and laughing together.",
+      "A joyful group selfie with friends on an outing.",
+      "A family sharing a happy moment together.",
+      "Friends joking and laughing together at school.",
+      "A photo of a group of friends enjoying a picnic in a park.",
+      "A photo of smiling friends posing together for a group photo."
+    ]
+  },
+  {
+    "id": "celebration",
+    "kind": "positive",
+    "label": "Celebrations",
+    "prompts": [
+      "A photo of people celebrating a birthday with a cake.",
+      "Friends celebrating their graduation together.",
+      "People celebrating together at a wedding or a party.",
+      "Colorful fireworks lighting up the night sky."
+    ]
+  },
+  {
+    "id": "performance",
+    "kind": "positive",
+    "label": "Concerts & performances",
+    "prompts": [
+      "A photo of a live music concert with a stage and an audience.",
+      "Friends dancing and enjoying a party.",
+      "A colorful dance performance on a stage."
+    ]
+  },
+  {
+    "id": "activity",
+    "kind": "positive",
+    "label": "Games & activities",
+    "prompts": [
+      "People playing a football game on a sports field.",
+      "Friends cheering at a football game in a stadium.",
+      "Friends playing a game and having fun together.",
+      "A person doing an exciting outdoor sport or activity.",
+      "Friends wearing funny costumes and making silly faces.",
+      "A photo of people having fun skiing, swimming or riding a roller coaster."
+    ]
+  },
+  {
+    "id": "scenery",
+    "kind": "positive",
+    "label": "Places & scenery",
+    "prompts": [
+      "A beautiful scenic landscape with mountains and a lake.",
+      "A scenic beach with blue ocean water and palm trees.",
+      "A beautiful city skyline or famous landmark during a trip.",
+      "Colorful flowers in a garden or a beautiful forest.",
+      "Friends hiking in a scenic place on vacation.",
+      "A person posing at a beautiful travel destination.",
+      "A photo of a scenic coastline, sea cliffs and waves on a beach.",
+      "A photo of a beautiful sunset over the ocean.",
+      "A photo of a famous building, monument or scenic city street.",
+      "A photo of a beautiful park with trees, flowers and a garden."
+    ]
+  },
+  {
+    "id": "animal",
+    "kind": "positive",
+    "label": "Pets & animals",
+    "prompts": [
+      "A cute pet dog playing and having fun.",
+      "A cute playful cat doing something funny.",
+      "Beautiful wild animals in a natural landscape."
+    ]
+  },
+  {
+    "id": "outing",
+    "kind": "positive",
+    "label": "Food & outings",
+    "prompts": [
+      "Friends enjoying a meal together at a restaurant.",
+      "A beautifully presented meal during a restaurant outing."
+    ]
+  },
+  {
+    "id": "document",
+    "kind": "negative",
+    "label": "Documents & screenshots",
+    "prompts": [
+      "A photograph of a school test paper with printed questions and handwritten answers.",
+      "A photograph of handwritten class notes on a page.",
+      "A photograph of a receipt, document or worksheet.",
+      "A screenshot of a phone app, chat conversation or computer screen.",
+      "A photograph of a presentation slide or a whiteboard covered with writing."
+    ]
+  },
+  {
+    "id": "routine",
+    "kind": "negative",
+    "label": "Routine classroom or work",
+    "prompts": [
+      "A teacher giving an ordinary classroom lecture in front of a whiteboard.",
+      "Students sitting in rows listening quietly to a lecture.",
+      "A photograph of a school desk with homework, books and stationery.",
+      "A photograph of an office desk, keyboard and computer monitor."
+    ]
+  },
+  {
+    "id": "object",
+    "kind": "negative",
+    "label": "Everyday objects",
+    "prompts": [
+      "A photograph of ordinary plastic water bottles sitting on a table.",
+      "A photograph of a cup, bottle, or random everyday object.",
+      "A photograph of clutter, cardboard boxes and household objects.",
+      "A photograph of an empty room, ceiling or floor.",
+      "A blurry accidental photograph taken with a phone.",
+      "A photograph of a hand, feet or an object taken for reference."
+    ]
+  },
+  {
+    "id": "passive",
+    "kind": "negative",
+    "label": "Quiet everyday portrait",
+    "prompts": [
+      "A person sitting bored at a desk doing nothing.",
+      "An ordinary expressionless selfie taken indoors.",
+      "A person sitting quietly in a classroom during a lesson.",
+      "A plain portrait of a person with a neutral expression."
+    ]
+  },
+  {
+    "id": "unclear",
+    "kind": "neutral",
+    "label": "Unclear moment",
+    "prompts": [
+      "An ordinary everyday photograph with no special event.",
+      "A photo of an unremarkable indoor scene."
+    ]
+  }
+]

@@ -9,11 +9,13 @@ import { isSupported, readMediaDescriptor } from './lib/browser-import';
 import { googleJson, pickGooglePhotos } from './lib/google-photos-client';
 import { flowUrl, startFlow } from './lib/google-picker-flow';
 import { analyzeMedia } from './lib/analyze-media';
+import { analyzeVisuals } from './lib/visual-analysis';
+import { VISUAL_VERSION } from './lib/visual-model';
 import { renderBrowserFilm, type BrowserFilm } from './lib/browser-render';
 import type { LocalAssetManifest, OutputRatio, StoryBeat, StoryProject } from './lib/types';
 
 type UserSummary = { displayName: string; email: string } | null;
-type DialogName = 'photos' | 'about' | 'edit' | null;
+type DialogName = 'photos' | 'about' | 'edit' | 'review' | null;
 const DEFAULT_SONG = { name: 'Piano', url: '/audio/piano.mp3', builtin: true };
 
 
@@ -27,12 +29,13 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   const [pickerUrl, setPickerUrl] = useState('');
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState(0);
-  const [seconds, setSeconds] = useState(30);
+  const [seconds, setSeconds] = useState(60);
   const [ratio, setRatio] = useState<OutputRatio>('landscape');
   const [song, setSong] = useState(DEFAULT_SONG);
   const [songPlaying, setSongPlaying] = useState(false);
   const [film, setFilm] = useState<BrowserFilm | null>(null);
   const [excluded, setExcluded] = useState(0);
+  const [reviewPage, setReviewPage] = useState(0);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -79,23 +82,62 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   }, []);
   function invalidate() { if (film) URL.revokeObjectURL(film.url); setFilm(null); }
   function remember(url: string) { objectUrls.current.add(url); return url; }
+  function makeProject(nextAssets: LocalAssetManifest[], length = seconds) {
+    return createStoryProject(nextAssets, 2026, Intl.DateTimeFormat().resolvedOptions().timeZone, length, project);
+  }
+  async function findHighlights(nextAssets: LocalAssetManifest[], controller: AbortController) {
+    let analyzed = nextAssets;
+    setAssets(nextAssets); setProject(makeProject(nextAssets)); setSelected(0); invalidate();
+    await analyzeVisuals(nextAssets, controller.signal, setBusy, asset => {
+      analyzed = analyzed.map(previous => previous.id === asset.id ? asset : previous);
+      setAssets(analyzed);
+    });
+    const next = makeProject(analyzed);
+    setProject(next);
+    const unreadable = analyzed.filter(asset => asset.visual?.reason === 'unavailable').length;
+    setNotice(next.beats.length
+      ? `${next.beats.length} highlights chosen from ${analyzed.length} photos & videos. Review them before creating your recap.${unreadable ? ` ${unreadable} could not be analyzed.` : ''}`
+      : 'No clear highlights found. Review photos to choose the moments you want.');
+  }
+  async function retryHighlights() {
+    if (busy) return;
+    const controller = new AbortController(); aborter.current = controller;
+    setNotice(''); setBusy('Looking through your photos');
+    try { await findHighlights(assets, controller); }
+    catch (error) { setNotice(controller.signal.aborted ? 'Paused. Your photos are here; find highlights again to continue.' : error instanceof Error ? error.message : 'Photo analysis stopped. Please retry.'); }
+    finally { setBusy(''); aborter.current = null; }
+  }
+  function togglePhoto(asset: LocalAssetManifest) {
+    if (!project || busy) return;
+    const included = project.beats.some(beat => beat.assetId === asset.id);
+    if (!included && project.beats.length >= 180) { setNotice('Keep up to 180 photos in one recap. Remove one before adding another.'); return; }
+    const nextAssets = assets.map(item => item.id === asset.id ? { ...item, manual: !included, excluded: included } : item);
+    const added = included ? undefined : createStoryProject([{ ...asset, manual: true, excluded: false }], 2026, project.timezone).beats[0];
+    const beats = included ? project.beats.filter(beat => beat.assetId !== asset.id) : [...project.beats, added!];
+    const dates = new Map(assets.map(item => [item.id, item.captureTime]));
+    beats.sort((a, b) => dates.get(a.assetId)!.localeCompare(dates.get(b.assetId)!));
+    setAssets(nextAssets); setProject({ ...project, beats: beats.map((beat, order) => ({ ...beat, order })), revision: project.revision + 1 });
+    setSelected(0); invalidate();
+  }
   async function importFiles(files: File[]) {
     if (busy) return;
     const supported = files.filter(isSupported);
     if (!supported.length) { setNotice('Choose photos or videos from your camera roll.'); return; }
+    const controller = new AbortController(); aborter.current = controller;
     setDialog(null); setBusy('Reading photos'); setNotice(''); setProgress(0);
     try {
       const descriptors = [];
       const urls = new Map<string, string>();
       let skipped = 0;
       for (let index = 0; index < supported.length; index++) {
+        controller.signal.throwIfAborted();
         const file = supported[index];
         const id = crypto.randomUUID();
         const url = remember(URL.createObjectURL(file));
         const descriptor = await readMediaDescriptor(file, id, url);
         const video = descriptor.mimeType.startsWith('video/');
         const cameraPhoto = !!descriptor.camera && !/screenshot|screen[ _-]?shot|screen[ _-]?record/i.test(file.name);
-        if ((!video && !cameraPhoto) || descriptor.captureTime < '2026-01-01' || !descriptor.width || !descriptor.height) {
+        if ((!video && !cameraPhoto) || descriptor.captureTime < '2026-01-01' || Date.parse(descriptor.captureTime) > Date.now() || !descriptor.width || !descriptor.height) {
           skipped++; URL.revokeObjectURL(url); objectUrls.current.delete(url);
         } else { descriptors.push(descriptor); urls.set(id, url); }
         setProgress(Math.round((index + 1) / supported.length * 95));
@@ -103,19 +145,19 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       if (!descriptors.length) throw new Error('No eligible photos found. Choose camera photos with capture metadata, or videos, from January 1, 2026 onward. Screenshots are excluded.');
       const analyzed = analyzeMedia(descriptors, 2026);
       const imported = analyzed.map(asset => {
-        const previous = !sample && assets.find(other => other.name === asset.name && other.size === asset.size && other.captureTime === asset.captureTime);
-        return { ...asset, previewUrl: urls.get(asset.id), id: previous ? previous.id : asset.id };
+        const previous = assets.find(other => other.name === asset.name && other.size === asset.size && other.captureTime === asset.captureTime);
+        return { ...asset, previewUrl: urls.get(asset.id), id: previous ? previous.id : asset.id, manual: previous?.manual, excluded: previous?.excluded };
       });
       const nextAssets = sample ? imported : [...assets.filter(asset => !imported.some(item => item.id === asset.id)), ...imported];
-      const reconnecting = project && !sample && imported.every(asset => assets.some(previous => previous.id === asset.id));
-      const next = reconnecting ? project : createStoryProject(nextAssets, 2026, Intl.DateTimeFormat().resolvedOptions().timeZone);
-      setAssets(nextAssets); setProject(next); setSelected(0); setExcluded(value => value + skipped); invalidate();
-      if (skipped) setNotice(`${skipped} files skipped: screenshots, missing camera metadata, dates before 2026, or unsupported formats.`);
+      setExcluded(value => value + skipped);
+      await findHighlights(nextAssets, controller);
+      if (skipped) setNotice(value => `${value} ${skipped} files skipped by the date, camera, or format filter.`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (error) { setNotice(error instanceof Error ? error.message : 'These files could not be opened. Please try again.'); }
-    finally { setBusy(''); }
+    } catch (error) { setNotice(controller.signal.aborted ? 'Paused. Find highlights again to continue.' : error instanceof Error ? error.message : 'These files could not be opened. Please try again.'); }
+    finally { setBusy(''); aborter.current = null; }
   }
   async function restore() {
+    if (busy) return;
     try {
       const saved = await loadLatestLocalProject();
       if (!saved) { setNotice('No saved scrapbook on this device yet.'); return; }
@@ -134,12 +176,16 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     setNotice(''); setBusy('Connecting Google Photos'); setProgress(0);
     try {
       const result = await pickGooglePhotos({ flow, popup, signal: controller.signal, progress: (message, value) => { setBusy(message); setProgress(value); }, picker: setPickerUrl, remember });
-      const merged = sample ? result.assets : [...assets.filter(asset => !result.assets.some(item => item.id === asset.id)), ...result.assets];
-      setAssets(merged); setProject(createStoryProject(merged, 2026, Intl.DateTimeFormat().resolvedOptions().timeZone));
-      setSelected(0); setExcluded(value => value + result.skipped); setGoogleConnected(true); setDialog(null); invalidate();
-      if (result.skipped || result.failed) setNotice([result.skipped ? `${result.skipped} files skipped by the date and camera filter.` : '', result.failed ? `${result.failed} files could not be downloaded. You can choose them again.` : ''].filter(Boolean).join(' '));
+      const imported = result.assets.map(asset => {
+        const previous = assets.find(other => other.id === asset.id);
+        return { ...asset, manual: previous?.manual, excluded: previous?.excluded };
+      });
+      const merged = sample ? imported : [...assets.filter(asset => !imported.some(item => item.id === asset.id)), ...imported];
+      setExcluded(value => value + result.skipped); setGoogleConnected(true); setDialog(null); setPickerUrl('');
+      await findHighlights(merged, controller);
+      if (result.skipped || result.failed) setNotice(value => `${value} ${result.skipped} skipped by the date and camera filter; ${result.failed} could not be downloaded.`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch(error) { if (!controller.signal.aborted) setNotice(error instanceof Error ? error.message : 'Google Photos could not finish. Please try again.'); }
+    } catch(error) { setNotice(controller.signal.aborted ? 'Cancelled. Any imported photos are still here.' : error instanceof Error ? error.message : 'Google Photos could not finish. Please try again.'); }
     finally { setBusy(''); setPickerUrl(''); aborter.current = null; }
   }
   async function disconnectGoogle() {
@@ -173,7 +219,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     <a className="skip-link" href="#main">Skip to content</a>
     <header className="site-header">
       <button className="wordmark" onClick={() => { if (!busy) { setProject(null); setNotice(''); } }} aria-label="Kapchagi home">kapchagi</button>
-      <nav aria-label="Main navigation"><button onClick={() => setDialog('about')}>About</button>{project ? <button disabled={!!busy} onClick={() => setDialog('photos')}>Add photos <Plus size={16}/></button> : <button onClick={restore}>Open draft</button>}</nav>
+      <nav aria-label="Main navigation"><button onClick={() => setDialog('about')}>About</button>{project ? <button disabled={!!busy} onClick={() => setDialog('photos')}>Add photos <Plus size={16}/></button> : <button disabled={!!busy} onClick={restore}>Open draft</button>}</nav>
     </header>
     {notice && <div className="notice" role="status"><span>{notice}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X size={18}/></button></div>}
     <main id="main">
@@ -199,26 +245,30 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
             <div className={`scrapbook-preview ${ratio}`}>
               {/* Captions are rendered into the movie; user video speech has no transcript. */}
               {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-              {film ? <video className="finished-film" src={film.url} controls playsInline aria-label="Your recap"/> : activeAsset?.previewUrl ? <button className="preview-edit" disabled={!!busy} onClick={() => setDialog('edit')} aria-label="Edit selected photo"><Media asset={activeAsset} crop={ratio === 'portrait' ? activeBeat?.cropPortrait.x : activeBeat?.cropLandscape.x}/>{activeBeat?.caption && <span className="photo-caption">{activeBeat.caption}</span>}</button> : <div className="preview-empty"><ImagePlus size={34}/><p>{project.beats.length ? 'Add your original files to preview.' : 'Add a photo to start.'}</p><button className="underlined" onClick={() => setDialog('photos')}>Choose photos</button></div>}
+              {film ? <video className="finished-film" src={film.url} controls playsInline aria-label="Your recap"/> : activeAsset?.previewUrl ? <button className="preview-edit" disabled={!!busy} onClick={() => setDialog('edit')} aria-label="Edit selected photo"><Media asset={activeAsset} crop={ratio === 'portrait' ? activeBeat?.cropPortrait.x : activeBeat?.cropLandscape.x}/>{activeBeat?.caption && <span className="photo-caption">{activeBeat.caption}</span>}</button> : <div className="preview-empty"><ImagePlus size={34}/><p>{project.beats.length ? 'Add your original files to preview.' : 'Choose your favorite moments.'}</p><button className="underlined" disabled={!!busy} onClick={() => setDialog(assets.length ? 'review' : 'photos')}>{assets.length ? 'Review photos' : 'Choose photos'}</button></div>}
             </div>
             <div className="preview-meta"><span>{film ? 'Your recap' : sample ? 'Sample photos' : 'Tap a photo to edit'}</span><span>{film ? `${Math.round(film.duration)} sec` : `${project.beats.length} selected`}</span></div>
             <div className="photo-strip" aria-label="Selected photos">{project.beats.map((beat, index) => <button key={beat.id} aria-label={`Select photo ${index + 1}`} aria-pressed={selected === index} disabled={!!busy} onClick={() => { setSelected(index); invalidate(); }}><Media asset={assets.find(asset => asset.id === beat.assetId)} compact/><span>{index + 1}</span></button>)}<button className="add-photo" aria-label="Add photos to scrapbook" disabled={!!busy} onClick={() => setDialog('photos')}><Plus size={22}/></button></div>
           </div>
           <aside className="recap-options" aria-label="Recap options">
-            <div className="option-block"><div className="option-label"><h2>Photos</h2><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add</button></div><p className="date-range">Jan 1, 2026 — {latest ? new Date(latest).toLocaleDateString('en', { month: 'short', day: 'numeric' }) : 'Latest'}</p><details className="photo-details"><summary>Camera photos & videos <ChevronDown size={15}/></summary><p>Screenshots and images without camera metadata are skipped. Highlights are selected across the date range.{excluded > 0 ? ` ${excluded} files skipped.` : ''}</p></details></div>
+            <div className="option-block"><div className="option-label"><h2>Photos</h2><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add</button></div><p className="date-range">Jan 1, 2026 — {latest ? new Date(latest).toLocaleDateString('en', { month: 'short', day: 'numeric' }) : 'Latest'}</p><details className="photo-details"><summary>Camera photos & videos <ChevronDown size={15}/></summary><p>Screenshots and images without camera metadata are skipped. AI looks for friends, celebrations, activities, and places across the date range. Documents and routine shots are left out. You can change any choice.{excluded > 0 ? ` ${excluded} files skipped.` : ''}</p></details><div className="photo-review-actions"><button className="underlined" disabled={!!busy} onClick={() => { setReviewPage(0); setDialog('review'); }}>Review photos</button>{assets.some(asset => asset.visual?.version !== VISUAL_VERSION || asset.visual.reason === 'unavailable') && <button className="underlined" disabled={!!busy} onClick={() => void retryHighlights()}>Find highlights</button>}</div></div>
             <div className="option-block"><div className="option-label"><h2>Music</h2><button className="underlined" disabled={!!busy} onClick={() => musicInput.current?.click()}>Change</button></div><div className="song-row"><button className="song-play icon-button" aria-label={songPlaying ? 'Pause music' : 'Play music'} onClick={async () => { if (songPlaying) audio.current?.pause(); else try { await audio.current?.play(); } catch { setNotice('This song cannot be played in your browser. Choose an MP3 or WAV file.'); } }} disabled={!!busy}>{songPlaying ? <Pause size={17}/> : <Play size={17}/>}</button><div><span title={song.name}>{song.name}</span><small>{song.builtin ? 'Included instrumental' : 'Your song'}</small></div></div>{!song.builtin && <button className="reset-song" disabled={!!busy} onClick={() => { audio.current?.pause(); setSong(DEFAULT_SONG); invalidate(); }}>Use included music</button>}</div>
-            <div className="option-block"><div className="option-label"><h2>Length</h2><span className="secondary">up to</span></div><div className="choice-group" aria-label="Recap length">{[30,60,90].map(value => <button key={value} aria-pressed={seconds === value} disabled={!!busy} onClick={() => { setSeconds(value); invalidate(); }}>{value} sec</button>)}</div></div>
+            <div className="option-block"><div className="option-label"><h2>Length</h2><span className="secondary">up to</span></div><div className="choice-group" aria-label="Recap length">{[30,60,90].map(value => <button key={value} aria-pressed={seconds === value} disabled={!!busy} onClick={() => { setSeconds(value); setProject(makeProject(assets, value)); setSelected(0); invalidate(); }}>{value} sec</button>)}</div></div>
             <div className="option-block"><h2>Format</h2><div className="choice-group" aria-label="Video format"><button aria-pressed={ratio === 'landscape'} disabled={!!busy} onClick={() => { setRatio('landscape'); invalidate(); }}><span className="ratio-icon wide"/>Wide</button><button aria-pressed={ratio === 'portrait'} disabled={!!busy} onClick={() => { setRatio('portrait'); invalidate(); }}><span className="ratio-icon tall"/>Tall</button></div></div>
             <div className="create-actions">{film ? <><a className="button primary" href={film.url} download={`Kapchagi-2026.${film.extension}`}>Save video</a><button className="underlined" onClick={invalidate}>Keep editing</button></> : <button className="button primary" disabled={!!busy || !project.beats.length} onClick={() => void createFilm()}>{busy === 'Creating your recap' ? <><LoaderCircle className="spin" size={18}/>Creating… {progress}%</> : 'Create recap'}</button>}<p>{busy === 'Creating your recap' ? 'Keep this tab open while it exports.' : 'Your recap is created on this device.'}</p>{busy === 'Creating your recap' && <button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button>}</div>
           </aside>
         </div>
       </section>}
-      {busy && busy !== 'Creating your recap' && <div className="import-progress" role="status"><LoaderCircle className="spin" size={20}/><span>{busy}{busy === 'Reading photos' ? ` · ${progress}%` : ''}</span></div>}
+      {busy && busy !== 'Creating your recap' && <div className="import-progress" role="status"><LoaderCircle className="spin" size={20}/><span>{busy}{busy === 'Reading photos' ? ` · ${progress}%` : ''}</span><button className="icon-button" aria-label="Cancel photo import" onClick={() => aborter.current?.abort()}><X size={20}/></button></div>}
     </main>
     <footer className="site-footer"><span>kapchagi © 2026</span></footer>
-    {dialog === 'photos' && <Modal title="Your photos" onClose={() => { if (busy) aborter.current?.abort(); setDialog(null); }}><p className="modal-intro">January 1, 2026 to your latest photo.</p><div className="source-choices"><button disabled={!!busy} onClick={() => fileInput.current?.click()}><ImagePlus size={23}/><span>This device</span><Plus size={18}/></button><button disabled={!!busy} onClick={() => void connectGoogle()}><GoogleMark/><span>Google Photos</span><Plus size={18}/></button><button className="folder-choice" disabled={!!busy} onClick={() => folderInput.current?.click()}><FolderOpen size={23}/><span>A folder / Google Takeout</span><Plus size={18}/></button></div><p className="small-note">Camera photos and videos only. Screenshots are skipped.</p>{pickerUrl && <div className="google-picking" role="status"><p>{busy}</p><a className="button primary" href={pickerUrl} target="_blank" rel="noreferrer">Open Google Photos</a><p className="small-note">Choose your 2026 photos, tap Done, then return here.</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{busy && !pickerUrl && <div className="google-picking" role="status"><p>{busy} · {progress}%</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{googleConnected && !busy && <button className="underlined disconnect-google" onClick={() => void disconnectGoogle()}>Disconnect Google Photos</button>}{!user && <a className="underlined sign-in" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>}{notice && <p className="inline-notice" role="status">{notice}</p>}</Modal>}
+    {dialog === 'photos' && <Modal title="Your photos" onClose={() => { if (busy) aborter.current?.abort(); setDialog(null); }}><p className="modal-intro">January 1, 2026 to your latest photo.</p><div className="source-choices"><button disabled={!!busy} onClick={() => fileInput.current?.click()}><ImagePlus size={23}/><span>This device</span><Plus size={18}/></button><button disabled={!!busy} onClick={() => void connectGoogle()}><GoogleMark/><span>Google Photos</span><Plus size={18}/></button><button className="folder-choice" disabled={!!busy} onClick={() => folderInput.current?.click()}><FolderOpen size={23}/><span>A folder / Google Takeout</span><Plus size={18}/></button></div><p className="small-note">Camera photos and videos only. Screenshots are skipped.</p><p className="small-note">AI picks highlights on your device. The first run downloads a photo model (about 110 MB).</p>{pickerUrl && <div className="google-picking" role="status"><p>{busy}</p><a className="button primary" href={pickerUrl} target="_blank" rel="noreferrer">Open Google Photos</a><p className="small-note">Search for 2026. On a computer, click the first photo and Shift-click the last to select a range (up to 2,000 at a time). Tap Done and return here; AI will pick the highlights.</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{busy && !pickerUrl && <div className="google-picking" role="status"><p>{busy} · {progress}%</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{googleConnected && !busy && <button className="underlined disconnect-google" onClick={() => void disconnectGoogle()}>Disconnect Google Photos</button>}{!user && <a className="underlined sign-in" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>}{notice && <p className="inline-notice" role="status">{notice}</p>}</Modal>}
+    {dialog === 'review' && project && <Modal title="Your moments" onClose={() => setDialog(null)}><p className="modal-intro">{project.beats.length} selected from {assets.length}. Tap to add or remove. Your originals stay untouched.</p><div className="review-grid">{[...assets].sort((a, b) => a.captureTime.localeCompare(b.captureTime)).slice(reviewPage * 36, (reviewPage + 1) * 36).map(asset => {
+      const included = project.beats.some(beat => beat.assetId === asset.id);
+      return <button key={asset.id} className="review-photo" aria-pressed={included} aria-label={`${included ? 'Remove' : 'Include'} ${asset.name}`} disabled={!!busy} onClick={() => togglePhoto(asset)}><Media asset={asset} compact/><span className="review-check">{included ? <Check size={18}/> : <Plus size={18}/>}</span><span className="review-date">{new Date(asset.captureTime).toLocaleDateString('en', { month: 'short', day: 'numeric' })}</span></button>;
+    })}</div><div className="review-pagination"><button className="underlined" disabled={reviewPage === 0} onClick={() => setReviewPage(page => page - 1)}>Previous</button><span>{reviewPage + 1} / {Math.max(1, Math.ceil(assets.length / 36))}</span><button className="underlined" disabled={(reviewPage + 1) * 36 >= assets.length} onClick={() => setReviewPage(page => page + 1)}>Next</button></div><button className="button primary" onClick={() => setDialog(null)}>Done</button></Modal>}
     {dialog === 'about' && <Modal title="Kapchagi" onClose={() => setDialog(null)}><p>Kapchagi uses AI to pick out highlights from your photos and turn them into a yearbook-style video keepsake.</p><p>Choose the moments and music you love, make it your own, and look back on your year.</p></Modal>}
-    {dialog === 'edit' && activeBeat && activeAsset && <Modal title="Edit photo" onClose={() => setDialog(null)}><div className="edit-photo"><Media asset={activeAsset}/></div><label className="field-label" htmlFor="caption">Caption <span>optional</span></label><input id="caption" value={activeBeat.caption} maxLength={56} placeholder="Add a caption" onChange={event => editBeat({ caption: event.target.value })}/><label className="field-label" htmlFor="crop">Crop position</label><input id="crop" type="range" min="0" max="100" value={ratio === 'portrait' ? activeBeat.cropPortrait.x : activeBeat.cropLandscape.x} onChange={event => { const key = ratio === 'portrait' ? 'cropPortrait' : 'cropLandscape'; editBeat({ [key]: { ...activeBeat[key], x: Number(event.target.value) } }); }}/>{activeAsset.kind === 'video' && <label className="checkbox"><input type="checkbox" checked={activeBeat.originalAudio} onChange={event => editBeat({ originalAudio: event.target.checked })}/>Keep the clip’s sound</label>}<div className="edit-actions"><button className="underlined" onClick={() => { setProject(value => value && { ...value, revision: value.revision + 1, beats: value.beats.filter(beat => beat.id !== activeBeat.id) }); setSelected(0); invalidate(); setDialog(null); }}>Remove photo</button><button className="button primary" onClick={() => setDialog(null)}>Done <Check size={16}/></button></div></Modal>}
+    {dialog === 'edit' && activeBeat && activeAsset && <Modal title="Edit photo" onClose={() => setDialog(null)}><div className="edit-photo"><Media asset={activeAsset}/></div><label className="field-label" htmlFor="caption">Caption <span>optional</span></label><input id="caption" value={activeBeat.caption} maxLength={56} placeholder="Add a caption" onChange={event => editBeat({ caption: event.target.value })}/><label className="field-label" htmlFor="crop">Crop position</label><input id="crop" type="range" min="0" max="100" value={ratio === 'portrait' ? activeBeat.cropPortrait.x : activeBeat.cropLandscape.x} onChange={event => { const key = ratio === 'portrait' ? 'cropPortrait' : 'cropLandscape'; editBeat({ [key]: { ...activeBeat[key], x: Number(event.target.value) } }); }}/>{activeAsset.kind === 'video' && <label className="checkbox"><input type="checkbox" checked={activeBeat.originalAudio} onChange={event => editBeat({ originalAudio: event.target.checked })}/>Keep the clip’s sound</label>}<div className="edit-actions"><button className="underlined" onClick={() => { togglePhoto(activeAsset); setDialog(null); }}>Remove photo</button><button className="button primary" onClick={() => setDialog(null)}>Done <Check size={16}/></button></div></Modal>}
     <input ref={fileInput} type="file" className="hidden-input" multiple accept="image/*,video/*,.heic,.heif" onChange={event => { void importFiles([...event.target.files || []]); event.target.value = ''; }}/>
     <input ref={folderInput} type="file" className="hidden-input" multiple accept="image/*,video/*,.heic,.heif" onChange={event => { void importFiles([...event.target.files || []]); event.target.value = ''; }}/>
     <input ref={musicInput} type="file" className="hidden-input" accept="audio/*" onChange={event => { void chooseMusic(event.target.files?.[0]); event.target.value = ''; }}/>

@@ -1,3 +1,4 @@
+import type { VisualAssessment } from './visual-model';
 export type AssetKind = "image" | "video";
 export type OutputRatio = "landscape" | "portrait";
 export type RenderStatus =
@@ -28,6 +29,9 @@ export interface LocalAssetManifest {
   duplicateOf?: string;
   locationLabel?: string;
   camera?: string;
+  visual?: VisualAssessment;
+  manual?: boolean;
+  excluded?: boolean;
 }
 
 export interface CropPoint {
