@@ -9,7 +9,9 @@
       "A family sharing a happy moment together.",
       "Friends joking and laughing together at school.",
       "A photo of a group of friends enjoying a picnic in a park.",
-      "A photo of smiling friends posing together for a group photo."
+      "A photo of smiling friends posing together for a group photo.",
+      "Friends posing together on a trip in a city at night.",
+      "A group of friends ice skating together and smiling at the camera."
     ]
   },
   {
@@ -78,8 +80,7 @@
     "kind": "positive",
     "label": "Food & outings",
     "prompts": [
-      "Friends enjoying a meal together at a restaurant.",
-      "A beautifully presented meal during a restaurant outing."
+      "A photo of smiling friends laughing together around a dinner table."
     ]
   },
   {
@@ -91,7 +92,9 @@
       "A photograph of handwritten class notes on a page.",
       "A photograph of a receipt, document or worksheet.",
       "A screenshot of a phone app, chat conversation or computer screen.",
-      "A photograph of a presentation slide or a whiteboard covered with writing."
+      "A photograph of a presentation slide or a whiteboard covered with writing.",
+      "A screenshot of social media, text messages, a meme, or a web page.",
+      "A photo of a computer display and monitor bezel."
     ]
   },
   {
@@ -102,7 +105,11 @@
       "A teacher giving an ordinary classroom lecture in front of a whiteboard.",
       "Students sitting in rows listening quietly to a lecture.",
       "A photograph of a school desk with homework, books and stationery.",
-      "A photograph of an office desk, keyboard and computer monitor."
+      "A photograph of an office desk, keyboard and computer monitor.",
+      "A shopping mall corridor with anonymous shoppers walking away.",
+      "A photo of strangers sitting in a restaurant or cafeteria.",
+      "A blurry indoor hallway or a restaurant wall.",
+      "A photo of a laptop screen and keyboard taken with a phone."
     ]
   },
   {
@@ -115,7 +122,10 @@
       "A photograph of clutter, cardboard boxes and household objects.",
       "A photograph of an empty room, ceiling or floor.",
       "A blurry accidental photograph taken with a phone.",
-      "A photograph of a hand, feet or an object taken for reference."
+      "A photograph of a hand, feet or an object taken for reference.",
+      "A close up of a takeout box, snack package or food on a counter.",
+      "An accidental dark blurry video frame with no visible subject.",
+      "A cropped photo of a torso, hands and a phone."
     ]
   },
   {

@@ -64,6 +64,15 @@ export async function makeThumbnail(url: string, kind: 'image' | 'video', signal
     });
     }
     signal?.throwIfAborted();
+    // Avoid saving the opening black frame as a clip's poster.
+    if (image instanceof HTMLVideoElement && Number.isFinite(image.duration) && image.duration > 0.1) {
+      await new Promise<void>(resolve => {
+        const done = () => { clearTimeout(timer); image.onseeked = null; resolve(); };
+        const timer = setTimeout(done, 2500);
+        image.onseeked = done;
+        image.currentTime = image.duration * 0.5;
+      });
+    }
     const width = bitmap?.width ?? (image instanceof HTMLVideoElement ? image.videoWidth : image.naturalWidth);
     const height = bitmap?.height ?? (image instanceof HTMLVideoElement ? image.videoHeight : image.naturalHeight);
     const scale = Math.min(1, 320 / Math.max(width, height));

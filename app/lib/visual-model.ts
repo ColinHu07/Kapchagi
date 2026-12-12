@@ -1,4 +1,4 @@
-export const VISUAL_VERSION = 'clip-moments-v1';
+export const VISUAL_VERSION = 'clip-moments-v2';
 export const VISUAL_MODEL = 'Xenova/clip-vit-base-patch32';
 export const VISUAL_REVISION = '6b7c523703ae26e39be4b03774966f8571c7f523';
 export type VisualReason = 'moment' | 'document' | 'routine' | 'object' | 'passive' | 'unclear' | 'unavailable';
@@ -35,9 +35,10 @@ export function classifyImage(vector: ArrayLike<number>, bank: VisualBank, finge
   const positive = ranked.find(group => group.kind === 'positive')!;
   const negative = ranked.find(group => group.kind !== 'positive')!;
   const margin = positive.similarity - negative.similarity;
-  const eligible = positive.similarity >= 0.24 && margin >= 0.015;
+  const social = ['people', 'celebration', 'activity', 'performance'].includes(positive.id);
+  const eligible = positive.similarity >= 0.24 && margin >= (social ? 0.015 : 0.025);
   const reason = eligible ? 'moment' : negative.kind === 'negative' ? negative.id as VisualReason : 'unclear';
-  return { version: VISUAL_VERSION, eligible, score: Math.round(Math.max(0, Math.min(100, 45 + (positive.similarity - 0.24) * 180 + margin * 220))), reason,
+  return { version: VISUAL_VERSION, eligible, score: Math.round(Math.max(0, Math.min(100, (social ? 58 : 40) + (positive.similarity - 0.24) * 180 + margin * 220))), reason,
     label: eligible ? positive.label : negative.label, margin, fingerprint, perceptualHash,
     // Quantized whole-image features are used only for duplicate comparisons, never face identity.
     embedding: embedding.map(value => Math.round(value * 127)),
@@ -62,20 +63,14 @@ export function similarImages(a: VisualAssessment, b: VisualAssessment, timeApar
   return timeApart < 48 * 60 * 60 * 1000 && similarity >= 0.97 && hash <= 12;
 }
 
-// A lightweight, reviewable draft for browsers where the model cannot start.
-// Reject blank, very dark, blown-out and mostly white document-like frames.
-export function quickAssessment(pixels: Uint8ClampedArray, fingerprint: string, perceptualHash: string): VisualAssessment {
-  let n = 0, sum = 0, squares = 0, color = 0, paper = 0;
+// Cheap rejection only. Color and contrast alone cannot establish that a frame is a memory.
+export function usableFrame(pixels: Uint8ClampedArray) {
+  let n = 0, sum = 0, squares = 0, visible = 0;
   for (let i = 0; i < pixels.length; i += 16) {
-    const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
-    const y = (r + 2*g + b) / 4;
-    const chroma = Math.max(r,g,b) - Math.min(r,g,b);
-    n++; sum += y; squares += y*y; color += chroma;
-    if (y > 185 && chroma < 30) paper++;
+    const y = (pixels[i] + 2*pixels[i+1] + pixels[i+2]) / 4;
+    n++; sum += y; squares += y*y;
+    if (y > 20 && y < 245) visible++;
   }
-  const mean = sum / n, contrast = Math.sqrt(Math.max(0, squares/n - mean*mean));
-  const eligible = contrast > 18 && mean > 20 && mean < 235 && paper/n < 0.62;
-  return { version: VISUAL_VERSION, provisional: true, eligible, reason: eligible ? 'moment' : 'unclear',
-    score: Math.round(Math.min(70, contrast * 0.5 + color/n * 0.4)), label: 'Quick draft', margin: 0,
-    fingerprint, perceptualHash, embedding: [] };
+  const mean = sum / n;
+  return visible/n > 0.12 && mean > 15 && mean < 240 && squares/n - mean*mean > 225;
 }

@@ -65,3 +65,9 @@ test('same-moment pose and framing variations group without merging unrelated sc
  assert.equal(similarImages(a,{...angle,embedding:[0,100]},90000),false);
  assert.equal(similarImages(a,angle,7*24*3600*1000),false);
 });
+
+test('old color-only drafts cannot fill AI slots, even at high scores',()=>{
+ const weak=photo('screen','2026-01-01',99);weak.visual.provisional=true;
+ const good=photo('friends','2026-05-02',75);
+ assert.deepEqual(selectDiverseAssets([weak,good],102).map(a=>a.id),['friends']);
+});

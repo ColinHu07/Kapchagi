@@ -5,7 +5,7 @@ import type {
   StoryProject,
 } from "./types";
 import { similarImages, VISUAL_VERSION } from './visual-model';
-export const SELECTION_VERSION = 2;
+export const SELECTION_VERSION = 3;
 
 const ACCENTS = ["#80563d", "#65704d", "#9b8a6f", "#6e7566"];
 const QUARTER_COPY = [
@@ -80,7 +80,7 @@ export function createStoryProject(
 
 export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number) {
   const candidates = assets.filter(asset => !asset.excluded && (asset.manual ||
-    (asset.visual?.version === VISUAL_VERSION && asset.visual.eligible)))
+    (asset.visual?.version === VISUAL_VERSION && asset.visual.eligible && !asset.visual.provisional)))
     .sort((a, b) => Number(!!b.manual) - Number(!!a.manual) || (b.visual?.score ?? 0) - (a.visual?.score ?? 0) || a.captureTime.localeCompare(b.captureTime));
   const unique: LocalAssetManifest[] = [];
   for (const asset of candidates) {

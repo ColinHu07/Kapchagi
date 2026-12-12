@@ -18,10 +18,9 @@ and photo pixels are not sent to a model server. Slow devices and very large
 imports take longer. Imported media is stored in browser IndexedDB; only small
 320px previews and the active original are kept for display. Google imports
 save each file locally, checkpoint the draft every eight items, and resume while the
-Google selection is valid. Individual web downloads are limited to 64 MB. Up to three transfers run together, including at most one clip. If a clip fails, the importer tries a labeled still frame. When the AI stalls, a provisional draft uses date coverage, image contrast and color. Find highlights retries AI analysis.
+Google selection is valid. Individual web downloads are limited to 64 MB. Up to three transfers run together, including at most one clip. If a clip fails, the importer tries a labeled still frame. When AI stalls, only completed assessments and manual picks are kept. Find highlights resumes analysis.
 Import details separate the original selection, metadata filters, downloaded
-files, failed files, and pending files. Missing camera metadata is reported
-separately: it does not prove an image is a screenshot.
+files, failed files, and pending files. Missing camera tags alone do not disqualify Google Photos images.
 Google still requires explicitly selecting photos in its picker (up to 2,000 per
 selection). On desktop, click the first and Shift-click the last photo in a range.
 
@@ -121,7 +120,7 @@ system dependency. Google/ChatGPT live sign-in still requires configuration/cons
 
 The web app uses the same handwritten paper design as the desktop, with responsive layouts for phones and computers. The visual reference is [Rumah Jaime](https://rumahjaime.com). The layout uses locally served Kalam and Gaegu fonts, muted brown ink, and gentle reveal transitions. Motion stops when reduced motion is requested.
 
-- Import camera photos and videos from January 1, 2026 to the latest capture date. Screenshots, camera metadata-free images, and unsupported files are skipped explicitly.
+- Import camera photos and videos from January 1, 2026 to the latest capture date. Google Photos imports include images without camera tags for visual screening. Local imports still require camera metadata.
 - Review highlights across the imported range, crop photos, add optional captions, and remove scenes.
 - Choose a song or the bundled original instrumental. Preview its audio before rendering.
 - Export an actual 720p video entirely in the browser, with a small camera movement, dissolves, and cuts aligned to a detected musical pulse when available. Export uses MP4 where supported, otherwise WebM. Keep the tab open during the real-time render.

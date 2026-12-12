@@ -12,7 +12,7 @@ test('all 2026 dates are eligible independent of server clock; skip reasons are 
  assert.equal(googleItemSkipReason({...item,createTime:'2025-12-31T23:59:59Z'}),'date');
  assert.equal(googleItemSkipReason({...item,createTime:'2027-01-01T00:00:00Z'}),'date');
  assert.equal(googleItemSkipReason({...item,mediaFile:{...item.mediaFile,filename:'Screenshot.png'}}),'screenshot');
- assert.equal(googleItemSkipReason({...item,mediaFile:{...item.mediaFile,mediaFileMetadata:{}}}),'camera');
+ assert.equal(googleItemSkipReason({...item,mediaFile:{...item.mediaFile,mediaFileMetadata:{}}}),undefined);
 });
 test('capture coverage compares timestamps, including offsets, rather than sorting strings',()=>{
  assert.equal(newestCapture(['2026-06-08T12:00:00Z','bad','2026-12-08T23:00:00-05:00','2026-12-09T02:00:00Z']),'2026-12-08T23:00:00-05:00');
@@ -52,12 +52,18 @@ test('parallel imports span months, cap clips at one, and serialize saves', asyn
  assert.deepEqual(started.slice(0,3),['01','06','12']);assert.equal(peak,3);assert.equal(maxClips,1);assert.equal(maxWrites,1);
  assert.equal(current.report.imported,12);assert.equal(current.report.pending,0);
 });
-test('quick drafts reject blank pages and group duplicate frames when AI stalls',async()=>{
- const {quickAssessment,similarImages}=await import('../app/lib/visual-model.ts');
- const pixels=new Uint8ClampedArray(4096).fill(245);
- assert.equal(quickAssessment(pixels,'a','0123456789abcdef').eligible,false);
+test('blank and black frames are rejected before inference',async()=>{
+ const {usableFrame}=await import('../app/lib/visual-model.ts');
+ const pixels=new Uint8ClampedArray(4096);
+ assert.equal(usableFrame(pixels),false);
+ pixels.fill(245);
+ assert.equal(usableFrame(pixels),false);
  for(let i=0;i<pixels.length;i+=32)pixels.set([45,100,145],i);
- const pick=quickAssessment(pixels,'b','0123456789abcdef');
- assert.ok(pick.provisional && pick.eligible);
- assert.ok(similarImages(pick,{...pick,fingerprint:'c'},500));
+ assert.equal(usableFrame(pixels),true);
+});
+test('a 663-item selection spanning the year retains photos with stripped camera tags',async()=>{
+ const selection=Array.from({length:663},(_,i)=>i<341?{...item,id:String(i),createTime:'2026-06-08T12:00:00Z'}:{...item,id:String(i),mediaFile:{filename:'IMG_1234.jpg'}});
+ const accepted=selection.filter(googleItemEligible);
+ assert.equal(accepted.length,663);
+ assert.equal(newestCapture(accepted.map(x=>x.createTime)),item.createTime);
 });

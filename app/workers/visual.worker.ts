@@ -10,7 +10,7 @@ let bank: VisualBank;
 self.onmessage = async ({ data }) => {
   try {
     if (data.type === 'init') {
-      const response = await fetch('/ai/moments-v1.json');
+      const response = await fetch('/ai/moments-v1.json?v=2');
       if (!response.ok) throw new Error('The photo model could not load. Please retry.');
       bank = await response.json();
       if (bank.version !== VISUAL_VERSION || bank.model !== VISUAL_MODEL || bank.revision !== VISUAL_REVISION) throw new Error('Refresh the page to update the photo model.');

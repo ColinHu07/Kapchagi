@@ -51,7 +51,7 @@ export async function runImportQueue(job: GoogleImportJob, options: {
         job.report.imported = completed.size;
         job.report.pending--;
         const done = job.items.length - job.report.pending;
-        options.progress(`${completed.size} imported · ${job.report.selected} selected · ${job.report.pending} left`, Math.round(done / job.items.length * 100));
+        options.progress(`${job.report.selected} selected · ${completed.size} saved · ${job.report.selected - job.items.length} filtered · ${job.report.failed.length} failed · ${job.report.pending} left`, Math.round(done / job.items.length * 100));
         await options.checkpoint(job, asset);
       });
       await saving;

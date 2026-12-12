@@ -14,7 +14,7 @@ test('camera and date filters use Google capture metadata', () => {
   assert.equal(googleItemEligible({ ...photo, createTime: '2025-12-31T23:59:59Z' }), false);
   assert.equal(googleItemEligible({ ...photo, createTime: '2026-01-01T00:00:00Z' }), true);
   assert.equal(googleItemEligible({ ...photo, mediaFile: { ...photo.mediaFile, filename: 'Screenshot 2026.png' } }), false);
-  assert.equal(googleItemEligible({ ...photo, mediaFile: { ...photo.mediaFile, mediaFileMetadata: {} } }), false);
+  assert.equal(googleItemEligible({ ...photo, mediaFile: { ...photo.mediaFile, mediaFileMetadata: {} } }), true);
   assert.equal(googleItemEligible({ ...photo, createTime: 'bad' }), false);
   assert.equal(googleItemEligible({ ...photo, type: 'VIDEO', mediaFile: { ...photo.mediaFile, mediaFileMetadata: { videoMetadata: { processingStatus: 'PROCESSING' } } } }), false);
   for (const url of ['http://lh3.googleusercontent.com/a','https://googleusercontent.com.evil.test/a','https://evil.test/a','https://user:pass@lh3.googleusercontent.com/a']) assert.throws(() => validateMediaUrl(url));
@@ -62,7 +62,7 @@ test('built Google integration isolates users and completes the picker flow', as
     if(url.pathname==='/v1/sessions/google-session') return req.method==='DELETE'?new Response(null,{status:204}):Response.json({mediaItemsSet:true});
     if(url.pathname==='/v1/mediaItems') {
       assert.equal(url.searchParams.get('sessionId'),'google-session');
-      return Response.json(url.searchParams.has('pageToken')?{mediaItems:[{...photo,id:'photo-2'}]}:{mediaItems:[photo,{...photo,id:'old',createTime:'2025-01-01T00:00:00Z'},{...photo,id:'screen',mediaFile:{...photo.mediaFile,filename:'screenshot.png'}}],nextPageToken:'next-page'});
+      return Response.json(url.searchParams.has('pageToken')?{mediaItems:[{...photo,id:'photo-2',createTime:'2026-12-08T19:00:00Z',mediaFile:{...photo.mediaFile,mediaFileMetadata:{}}}]}:{mediaItems:[photo,{...photo,id:'old',createTime:'2025-01-01T00:00:00Z'},{...photo,id:'screen',mediaFile:{...photo.mediaFile,filename:'screenshot.png'}}],nextPageToken:'next-page'});
     }
     if(url.hostname==='lh3.googleusercontent.com') return new Response(new Uint8Array([255,216,255,217]),{headers:{'content-type':'image/jpeg'}});
     throw new Error('Unexpected network request '+url.origin+url.pathname);
@@ -88,7 +88,7 @@ test('built Google integration isolates users and completes the picker flow', as
   const count=apiCalls;assert.equal((await request('/api/google-photos/sessions/'+session.id,{user:'bob'})).status,404);assert.equal(apiCalls,count);
   assert.equal((await(await request('/api/google-photos/sessions/'+session.id)).json()).mediaItemsSet,true);
   const page=await(await request('/api/google-photos/sessions/'+session.id+'/media')).json();assert.equal(page.items.length,1);assert.equal(page.skipped,2);assert.equal(page.nextPageToken,'next-page');assert.ok(!JSON.stringify(page).includes('googleusercontent.com'));
-  const next=await(await request('/api/google-photos/sessions/'+session.id+'/media?pageToken=next-page')).json();assert.equal(next.items[0].id,'photo-2');
+  const next=await(await request('/api/google-photos/sessions/'+session.id+'/media?pageToken=next-page')).json();assert.equal(next.items[0].id,'photo-2');assert.equal(next.items[0].captureTime,'2026-12-08T19:00:00.000Z');assert.equal(next.skipped,0);
   const clipTicket=await seal({sessionId:session.id,url:photo.mediaFile.baseUrl,kind:'VIDEO'},key,'alice','media',3600);
   const clipPath='/api/google-photos/content?ticket='+clipTicket;
   assert.equal((await request(clipPath)).headers.get('content-type'),'video/mp4');

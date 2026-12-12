@@ -50,7 +50,7 @@ export async function pickGooglePhotos(options: ImportOptions & { flow: string; 
     }
     options.picker(''); options.progress('Reading your selection', 0);
     const job = await listSelection(session.id, session.expireTime, signal);
-    if (!job.items.length) throw new Error(`None of the ${job.report.selected} selected files passed the 2026 date and camera filters. Check your selection and its camera metadata.`);
+    if (!job.items.length) throw new Error(`None of the ${job.report.selected} selected files were supported 2026 photos or videos. Check the dates and try again.`);
     await importJob('write', job); savedJob = true;
     return await downloadSelection(job, options);
   } finally {

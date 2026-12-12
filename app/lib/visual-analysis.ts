@@ -1,7 +1,7 @@
 import type { LocalAssetManifest } from './types';
-import { quickAssessment, VISUAL_VERSION, type VisualAssessment } from './visual-model';
+import { usableFrame, VISUAL_VERSION, type VisualAssessment } from './visual-model';
 import VisualWorker from '../workers/visual.worker?worker';
-import { openAssetMedia } from './media-store';
+import { openAssetMedia, storedMedia, saveMedia } from './media-store';
 
 type Progress = (message: string) => void;
 // Only local, versioned image features are cached; the model never uploads pixels.
@@ -94,16 +94,17 @@ async function identify(frame: ImageData) {
 
 export async function analyzeVisuals(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void) {
   let worker: Worker | undefined;
-  let modelUnavailable = false;
+
   const check = () => { if (signal.aborted) throw new DOMException('Cancelled', 'AbortError'); };
   const request = (message: object, timeoutMs: number, transfer: Transferable[] = []) => new Promise<VisualAssessment | undefined>((resolve, reject) => {
     const cleanup = () => { clearTimeout(timeout); signal.removeEventListener('abort', abort); worker!.onmessage = null; worker!.onerror = null; };
     const fail = (error: Error) => { cleanup(); reject(error); };
     const abort = () => fail(new DOMException('Cancelled', 'AbortError'));
-    const timeout = setTimeout(() => fail(new Error('Photo analysis took too long. Retry, or review the photos yourself.')), timeoutMs);
+    const stalled = () => fail(new Error('AI paused. Your imported photos are saved. Use Find highlights to continue.'));
+    let timeout = setTimeout(stalled, timeoutMs);
     worker!.onerror = () => fail(new Error('The photo model could not run in this browser. Try a current Safari or Chrome, or review photos yourself.'));
     worker!.onmessage = ({ data }) => {
-      if (data.type === 'progress') { progress(`Loading photo model · ${data.value}%`); return; }
+      if (data.type === 'progress') { clearTimeout(timeout); timeout = setTimeout(stalled, timeoutMs); progress(`Loading photo model · ${data.value}%`); return; }
       if (data.type === 'error') { fail(new Error(`Photo analysis stopped. ${data.message}`)); return; }
       if (data.type !== 'ready' && data.type !== 'result') return;
       cleanup(); resolve(data.assessment);
@@ -116,7 +117,7 @@ export async function analyzeVisuals(assets: LocalAssetManifest[], signal: Abort
       check();
       const asset = assets[index];
       if (asset.visual?.version === VISUAL_VERSION && !asset.visual.provisional && asset.visual.reason !== 'unavailable') continue;
-      progress(`${modelUnavailable ? "Preparing a quick draft" : "Looking through your photos"} · ${index + 1} of ${assets.length}`);
+      progress(`Looking through your photos · ${index + 1} of ${assets.length}`);
       let images: ImageData[];
       try { images = await frames(asset, signal); }
       catch (error) {
@@ -125,35 +126,49 @@ export async function analyzeVisuals(assets: LocalAssetManifest[], signal: Abort
         continue;
       }
       const assessments: VisualAssessment[] = [];
+      const framesByResult = new Map<VisualAssessment, ImageData>();
       for (const image of images) {
         check();
         const identity = await identify(image);
         const key = `${VISUAL_VERSION}:${identity.fingerprint}`;
         let assessment = await cache('read', key);
         if (!assessment || assessment.version !== VISUAL_VERSION) {
-          const quick = quickAssessment(image.data, identity.fingerprint, identity.perceptualHash);
-          if (modelUnavailable) { assessments.push(quick); continue; }
-          try {
+          if (!usableFrame(image.data)) continue;
           if (!worker) {
             progress('Loading photo model · first download about 110 MB');
             worker = new VisualWorker();
-            await request({ type: 'init' }, 45000);
+            await request({ type: 'init' }, 90000);
           }
-          progress(`${modelUnavailable ? "Preparing a quick draft" : "Looking through your photos"} · ${index + 1} of ${assets.length}`);
-          assessment = (await request({ type: 'image', pixels: image.data.buffer, width: image.width, height: image.height, ...identity }, 15000, [image.data.buffer]))!;
+          progress(`Looking through your photos · ${index + 1} of ${assets.length}`);
+          const pixels = asset.kind === 'video' ? image.data.slice().buffer : image.data.buffer;
+          assessment = (await request({ type: 'image', pixels, width: image.width, height: image.height, ...identity }, 45000, [pixels]))!;
           await cache('write', key, assessment);
-          } catch {
-            check();
-            worker?.terminate(); worker = undefined;
-            modelUnavailable = true;
-            assessment = quick;
-          }
         }
         assessments.push(assessment);
+        framesByResult.set(assessment, image);
+      }
+      if (!assessments.length) {
+        onAsset({ ...asset, visual: { version: VISUAL_VERSION, eligible: false, score: 0, reason: 'unclear', label: 'Blank or dark frame', margin: 0, fingerprint: '', perceptualHash: '', embedding: [] } });
+        continue;
       }
       // A clip can contain several moments; sample three points and keep its clearest highlight.
       const visual = assessments.sort((a, b) => Number(b.eligible) - Number(a.eligible) || b.score - a.score)[0];
-      onAsset({ ...asset, visual });
+      let previewUrl = asset.previewUrl;
+      if (asset.kind === 'video' && asset.mediaKey && visual.eligible) {
+        const frame = framesByResult.get(visual)!;
+        const poster = document.createElement('canvas');
+        try {
+          poster.width = frame.width; poster.height = frame.height;
+          poster.getContext('2d')!.putImageData(frame, 0, 0);
+          const thumbnail = await new Promise<Blob | null>(resolve => poster.toBlob(resolve, 'image/jpeg', 0.9));
+          const media = await storedMedia(asset.mediaKey);
+          if (thumbnail && media) {
+            await saveMedia(asset.mediaKey, media.blob, thumbnail);
+            previewUrl = URL.createObjectURL(thumbnail);
+          }
+        } finally { poster.width = poster.height = 0; }
+      }
+      onAsset({ ...asset, visual, previewUrl });
     }
     check();
   } finally { worker?.terminate(); }

@@ -35,7 +35,7 @@ export function googleItemSkipReason(item: PickedItem): SkipReason | undefined {
   const metadata = file.mediaFileMetadata;
   if (item.type === 'VIDEO') return !metadata?.videoMetadata?.processingStatus || metadata.videoMetadata.processingStatus === 'READY' ? undefined : 'unsupported';
   if (item.type !== 'PHOTO') return 'unsupported';
-  if (!metadata?.cameraMake && !metadata?.cameraModel) return 'camera';
+  // Edited and shared camera photos may have no camera tags. Inspect their pixels instead.
 }
 export async function seal(payload: Record<string, unknown>, key: string, subject: string, purpose: string, seconds?: number) {
   const jwt = new EncryptJWT(payload).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' }).setSubject(subject).setAudience(`kapchagi:${purpose}`).setIssuedAt();
