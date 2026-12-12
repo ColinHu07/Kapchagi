@@ -41,27 +41,40 @@ export async function restoreThumbnails(assets: LocalAssetManifest[], remember: 
   return restored;
 }
 
-export async function makeThumbnail(url: string, kind: 'image' | 'video', signal?: AbortSignal): Promise<Blob> {
+// Keep network transfers parallel, but never decode two full-size files together.
+let decoder = Promise.resolve();
+export function makeThumbnail(blob: Blob, kind: 'image' | 'video', signal: AbortSignal, known?: { width: number; height: number }, maxSide = 320) {
+  const result = decoder.then(() => decodePreview(blob, kind, signal, known, maxSide));
+  decoder = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function decodePreview(blob: Blob, kind: 'image' | 'video', signal: AbortSignal, known: { width: number; height: number } | undefined, maxSide: number) {
+  signal.throwIfAborted();
+  let url: string | undefined;
+  const resize = kind === 'image' && known && known.width > 0 && known.height > 0 && Math.max(known.width, known.height) > maxSide;
+  const options = resize ? (known.width >= known.height ? { resizeWidth: maxSide } : { resizeHeight: maxSide }) : undefined;
   const image = kind === 'image' ? new Image() : document.createElement('video');
   const canvas = document.createElement('canvas');
   let bitmap: ImageBitmap | undefined;
   if (image instanceof HTMLVideoElement) { image.muted = true; image.playsInline = true; image.preload = 'auto'; }
   try {
     if (kind === 'image') {
-      try { bitmap = await createImageBitmap(await (await fetch(url, { signal })).blob()); }
+      try { bitmap = await createImageBitmap(blob, options); }
       catch { signal?.throwIfAborted(); /* Fall back for formats supported only by the image element. */ }
     }
     if (!bitmap) {
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); image.onload = null; image.onerror = null; if (image instanceof HTMLVideoElement) image.onloadeddata = null; };
-      const done = () => { cleanup(); resolve(); };
-      const abort = () => { cleanup(); reject(new DOMException('Cancelled', 'AbortError')); };
-      const fail = () => { cleanup(); reject(new Error('This format could not be opened in this browser.')); };
-      const timer = setTimeout(fail, 20000);
-      image.onload = done; image.onerror = fail; if (image instanceof HTMLVideoElement) image.onloadeddata = done;
-      signal?.addEventListener('abort', abort, { once: true });
-      if (signal?.aborted) abort(); else image.src = url;
-    });
+      const src = url = URL.createObjectURL(blob);
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); image.onload = null; image.onerror = null; if (image instanceof HTMLVideoElement) image.onloadeddata = null; };
+        const done = () => { cleanup(); resolve(); };
+        const abort = () => { cleanup(); reject(new DOMException('Cancelled', 'AbortError')); };
+        const fail = () => { cleanup(); reject(new Error('This format could not be opened in this browser.')); };
+        const timer = setTimeout(fail, 20000);
+        image.onload = done; image.onerror = fail; if (image instanceof HTMLVideoElement) image.onloadeddata = done;
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) abort(); else image.src = src;
+      });
     }
     signal?.throwIfAborted();
     // Avoid saving the opening black frame as a clip's poster.
@@ -75,11 +88,17 @@ export async function makeThumbnail(url: string, kind: 'image' | 'video', signal
     }
     const width = bitmap?.width ?? (image instanceof HTMLVideoElement ? image.videoWidth : image.naturalWidth);
     const height = bitmap?.height ?? (image instanceof HTMLVideoElement ? image.videoHeight : image.naturalHeight);
-    const scale = Math.min(1, 320 / Math.max(width, height));
+    if (!width || !height) throw new Error('This format could not be opened.');
+    const scale = Math.min(1, maxSide / Math.max(width, height));
     canvas.width = Math.max(1, Math.round(width * scale)); canvas.height = Math.max(1, Math.round(height * scale));
     canvas.getContext('2d')!.drawImage(bitmap ?? image, 0, 0, canvas.width, canvas.height);
-    return await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not prepare a photo preview.')), 'image/jpeg', 0.8));
+    bitmap?.close(); bitmap = undefined;
+    const thumbnail = await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not prepare a photo preview.')), 'image/jpeg', 0.8));
+    signal.throwIfAborted();
+    return { thumbnail, width: resize ? known.width : width, height: resize ? known.height : height,
+      durationMs: image instanceof HTMLVideoElement && Number.isFinite(image.duration) ? Math.round(image.duration * 1000) : 0 };
   } finally {
+    if (url) URL.revokeObjectURL(url);
     // Safari can retain canvas backing stores until a much later GC cycle.
     canvas.width = canvas.height = 0;
     bitmap?.close();

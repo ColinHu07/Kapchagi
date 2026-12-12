@@ -29,12 +29,16 @@ export async function saveLocalProject(
 export async function loadLatestLocalProject(): Promise<PersistedLocalProject | null> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const request = db.transaction(STORE_NAME).objectStore(STORE_NAME).getAll();
+    // Older drafts can each carry hundreds of visual embeddings. Reading all
+    // of them into a single array can exhaust the tab before the editor opens.
+    let latest: PersistedLocalProject | null = null;
+    const request = db.transaction(STORE_NAME).objectStore(STORE_NAME).openCursor();
     request.onsuccess = () => {
-      const projects = (request.result as PersistedLocalProject[]).sort((a, b) =>
-        b.savedAt.localeCompare(a.savedAt),
-      );
-      db.close(); resolve(projects[0] ?? null);
+      const cursor = request.result;
+      if (!cursor) { db.close(); resolve(latest); return; }
+      const value: PersistedLocalProject = cursor.value;
+      if (!latest || value.savedAt > latest.savedAt) latest = value;
+      cursor.continue();
     };
     request.onerror = () => { db.close(); reject(request.error); };
   });

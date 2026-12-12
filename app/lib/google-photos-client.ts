@@ -1,4 +1,3 @@
-import { readMediaDescriptor } from './browser-import';
 import { analyzeMedia } from './analyze-media';
 import type { LocalAssetManifest } from './types';
 import { emptyImportReport, newestCapture, type ImportReport } from './import-report';
@@ -92,16 +91,17 @@ async function downloadBlob(url: string, signal: AbortSignal): Promise<Blob> {
       // Bound each transfer as well as aggregate library memory. Large clips stay in Google Photos.
       const limit = 64 * 1024 * 1024;
       if (Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw new Error('This file exceeds the 64 MB web import limit. Use a shorter clip.'); }
-      const reader = response.body!.getReader(); const chunks: Uint8Array<ArrayBuffer>[] = []; let size = 0;
-      try {
-        while (true) {
-          const { value, done } = await reader.read(); if (done) break;
-          size += value.byteLength;
-          if (size > limit) { await reader.cancel(); throw new Error('This file exceeds the 64 MB web import limit. Use a shorter clip.'); }
-          chunks.push(value);
-        }
-      } finally { reader.releaseLock(); }
-      return new Blob(chunks, { type: response.headers.get('content-type') || 'application/octet-stream' });
+      // Let the browser spool the response instead of retaining every network
+      // chunk in JS and then copying all chunks into a second large allocation.
+      let size = 0;
+      const bounded = response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          size += chunk.byteLength;
+          if (size > limit) throw new Error('This file exceeds the 64 MB web import limit. Use a shorter clip.');
+          controller.enqueue(chunk);
+        },
+      }));
+      return await new Response(bounded, { headers: { 'Content-Type': response.headers.get('content-type') || 'application/octet-stream' } }).blob();
     } catch (error) {
       signal.throwIfAborted();
       if (attempt === 1 || error instanceof Error && /expired|64 MB|could not deliver|could not be downloaded/.test(error.message)) throw error;
@@ -115,7 +115,7 @@ async function downloadSelection(job: GoogleImportJob, options: ImportOptions) {
   const { signal } = options;
   let buffered = 0, first = true;
   const report = await runImportQueue(job, {
-    signal, concurrency: 3, progress: options.progress,
+    signal, concurrency: 2, progress: options.progress,
     checkpoint: async (current, asset) => {
       const flush = signal.aborted || first || ++buffered >= 8 || current.report.complete || !current.report.pending;
       first = false;
@@ -128,23 +128,16 @@ async function downloadSelection(job: GoogleImportJob, options: ImportOptions) {
       async function prepare(fallback: boolean) {
         const blob = (!fallback && cached?.blob) || await downloadBlob(item.contentUrl + (fallback ? '&fallback=1' : ''), signal);
         const video = blob.type.startsWith('video/');
-        const url = URL.createObjectURL(blob);
-        try {
-          const file = new File([blob], video ? item.name : item.name + '.jpg', { type: blob.type, lastModified: Date.parse(item.captureTime) });
-          // Google already supplies camera and capture metadata for photos.
-          const descriptor = video || !item.width || !item.height
-            ? await readMediaDescriptor(file, mediaKey, url)
-            : { id: mediaKey, name: item.name, mimeType: blob.type, size: blob.size, width: item.width, height: item.height,
-                durationMs: 0, captureTime: item.captureTime, camera: item.camera };
-          signal.throwIfAborted();
-          if (!descriptor.width || !descriptor.height) throw new Error('This format could not be opened.');
-          descriptor.name = item.name; descriptor.captureTime = new Date(item.captureTime).toISOString(); descriptor.camera = item.camera;
-          const thumbnail = (!fallback && cached?.thumbnail) || await makeThumbnail(url, video ? 'video' : 'image', signal);
-          if (!cached || fallback) await saveMedia(mediaKey, blob, thumbnail);
-          const [asset] = analyzeMedia([descriptor], 2026);
-          return { ...asset, source: 'google-photos' as const, mediaKey, videoStill: item.type === 'VIDEO' && !video,
-            previewIsImage: true, previewUrl: options.remember(URL.createObjectURL(thumbnail)) };
-        } finally { URL.revokeObjectURL(url); }
+        const preview = !fallback && cached && !video && item.width && item.height
+          ? { thumbnail: cached.thumbnail, width: item.width, height: item.height, durationMs: 0 }
+          : await makeThumbnail(blob, video ? 'video' : 'image', signal, item);
+        signal.throwIfAborted();
+        const { thumbnail, width, height, durationMs } = preview;
+        if (!cached || fallback) await saveMedia(mediaKey, blob, thumbnail);
+        const [asset] = analyzeMedia([{ id: mediaKey, name: item.name, mimeType: blob.type, size: blob.size,
+          width, height, durationMs, captureTime: new Date(item.captureTime).toISOString(), camera: item.camera }], 2026);
+        return { ...asset, source: 'google-photos' as const, mediaKey, videoStill: item.type === 'VIDEO' && !video,
+          previewIsImage: true, previewUrl: options.remember(URL.createObjectURL(thumbnail)) };
       }
       try { return await prepare(false); }
       catch (error) {

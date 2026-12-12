@@ -59,6 +59,16 @@ async function captureFrames(asset: LocalAssetManifest, signal: AbortSignal) {
     return ctx.getImageData(0, 0, canvas.width, canvas.height);
   };
   if (asset.kind === 'image') {
+    // Explicitly close decoded pixels instead of leaving hundreds of images in
+    // the browser's decoded-image cache as the worker walks the library.
+    if (asset.previewIsImage && asset.previewUrl) {
+      try {
+        const blob = await (await fetch(asset.previewUrl, { signal })).blob();
+        const bitmap = await createImageBitmap(blob);
+        try { return [capture(bitmap, bitmap.width, bitmap.height)]; }
+        finally { bitmap.close(); canvas.width = canvas.height = 0; }
+      } catch { signal.throwIfAborted(); }
+    }
     const image = new Image();
     try { await waitMedia(image, 'load', signal, () => { image.src = asset.previewUrl!; }); return [capture(image, image.naturalWidth, image.naturalHeight)]; }
     finally { image.removeAttribute('src'); canvas.width = canvas.height = 0; }
@@ -93,6 +103,15 @@ async function identify(frame: ImageData) {
 }
 
 export async function analyzeVisuals(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void) {
+  const scan = () => scanLibrary(assets, signal, progress, onAsset);
+  if (!navigator.locks) return scan();
+  return navigator.locks.request('kapchagi-visual-analysis', { ifAvailable: true }, async lock => {
+    if (!lock) throw new Error('Another tab is already finding highlights.');
+    await scan();
+  });
+}
+
+async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void) {
   let worker: Worker | undefined;
 
   const check = () => { if (signal.aborted) throw new DOMException('Cancelled', 'AbortError'); };
@@ -120,7 +139,7 @@ export async function analyzeVisuals(assets: LocalAssetManifest[], signal: Abort
       progress(`Looking through your photos · ${index + 1} of ${assets.length}`);
       let images: ImageData[];
       try { images = await frames(asset, signal); }
-      catch (error) {
+      catch {
         check();
         onAsset({ ...asset, visual: { version: VISUAL_VERSION, eligible: false, score: 0, reason: 'unavailable', label: 'Could not open', margin: 0, fingerprint: '', perceptualHash: '', embedding: [] } });
         continue;
@@ -130,12 +149,14 @@ export async function analyzeVisuals(assets: LocalAssetManifest[], signal: Abort
       for (const image of images) {
         check();
         const identity = await identify(image);
+        check();
         const key = `${VISUAL_VERSION}:${identity.fingerprint}`;
         let assessment = await cache('read', key);
-        if (!assessment || assessment.version !== VISUAL_VERSION) {
+        check();
+        if (!assessment || assessment.provisional || assessment.version !== VISUAL_VERSION) {
           if (!usableFrame(image.data)) continue;
           if (!worker) {
-            progress('Loading photo model · first download about 110 MB');
+            progress('Loading photo model · first download about 90 MB');
             worker = new VisualWorker();
             await request({ type: 'init' }, 90000);
           }
@@ -143,6 +164,9 @@ export async function analyzeVisuals(assets: LocalAssetManifest[], signal: Abort
           const pixels = asset.kind === 'video' ? image.data.slice().buffer : image.data.buffer;
           assessment = (await request({ type: 'image', pixels, width: image.width, height: image.height, ...identity }, 45000, [pixels]))!;
           await cache('write', key, assessment);
+          // Give low-power devices a break between inferences. The UI can
+          // pause without waiting for the rest of the batch.
+          await new Promise(resolve => setTimeout(resolve, 75));
         }
         assessments.push(assessment);
         framesByResult.set(assessment, image);

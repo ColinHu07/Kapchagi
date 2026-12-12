@@ -29,8 +29,8 @@ export async function renderBrowserFilm(options: {
   if (!ctx) { await context.close(); throw new Error('The video canvas could not start.'); }
   const stream = canvas.captureStream(30);
   destination.stream.getAudioTracks().forEach(track => stream.addTrack(track));
-  const videos: HTMLVideoElement[] = [];
-  const bitmaps: ImageBitmap[] = [];
+  const videos = new Set<HTMLVideoElement>();
+  const bitmaps = new Set<ImageBitmap>();
   const releases = new Map<number, () => void>();
   let source: AudioBufferSourceNode | null = null;
   let recorder: MediaRecorder | null = null;
@@ -78,7 +78,7 @@ export async function renderBrowserFilm(options: {
         video.preload = 'auto';
         video.loop = true;
         video.src = original.url;
-        videos.push(video);
+        videos.add(video);
         await new Promise<void>((resolve, reject) => {
           const timeout = setTimeout(() => reject(new Error(`Cannot open ${asset.name}. Try exporting this clip as MP4 first.`)), 15000);
           video.onloadeddata = () => { clearTimeout(timeout); resolve(); };
@@ -96,7 +96,7 @@ export async function renderBrowserFilm(options: {
           const scale = Math.min(1, 1600 / Math.max(asset.width || 1600, asset.height || 1200));
           const bitmap = await createImageBitmap(imageBlob, { resizeWidth: Math.round((asset.width || 1600) * scale), resizeHeight: Math.round((asset.height || 1200) * scale) });
           if (disposed || options.signal.aborted) { bitmap.close(); check(); }
-          bitmaps.push(bitmap);
+          bitmaps.add(bitmap);
           media = bitmap;
         } catch { throw new Error(`Cannot decode ${asset.name}. Try a JPEG copy.`); }
       }
@@ -171,8 +171,8 @@ export async function renderBrowserFilm(options: {
             if (active >= 0 && scenes[active].media instanceof HTMLVideoElement) (scenes[active].media as HTMLVideoElement).pause();
             active = index;
             const old = scenes[index - 2];
-            if (old?.media instanceof ImageBitmap) { old.media.close(); old.media = undefined; }
-            if (old?.media instanceof HTMLVideoElement) { old.media.pause(); old.media.removeAttribute('src'); old.media.load(); old.media = undefined; }
+            if (old?.media instanceof ImageBitmap) { bitmaps.delete(old.media); old.media.close(); old.media = undefined; }
+            if (old?.media instanceof HTMLVideoElement) { videos.delete(old.media); old.media.pause(); old.media.removeAttribute('src'); old.media.load(); old.media = undefined; }
             releases.get(index - 2)?.(); releases.delete(index - 2);
             void prepare(index + 2).catch(() => { cancelReason = 'A photo or clip could not be opened. Please retry the export.'; });
             const video = scenes[index].media;
@@ -206,6 +206,7 @@ export async function renderBrowserFilm(options: {
     stream.getTracks().forEach(track => track.stop());
     bitmaps.forEach(bitmap => bitmap.close());
     releases.forEach(release => release());
+    canvas.width = canvas.height = 0;
     await context.close();
   }
 }
