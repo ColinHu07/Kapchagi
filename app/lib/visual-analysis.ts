@@ -1,7 +1,7 @@
 import type { LocalAssetManifest } from './types';
 import { usableFrame, VISUAL_VERSION, type VisualAssessment } from './visual-model';
 import VisualWorker from '../workers/visual.worker?worker';
-import { openAssetMedia, storedMedia, saveMedia } from './media-store';
+import { captureSample, clipPositions, frameFingerprint, openAssetMedia, storedMedia, saveMedia } from './media-store';
 
 type Progress = (message: string) => void;
 // Only local, versioned image features are cached; the model never uploads pixels.
@@ -51,13 +51,6 @@ async function frames(asset: LocalAssetManifest, signal: AbortSignal) {
 }
 async function captureFrames(asset: LocalAssetManifest, signal: AbortSignal) {
   const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-  const capture = (media: CanvasImageSource, width: number, height: number) => {
-    const scale = Math.min(1, 448 / Math.max(width, height));
-    canvas.width = Math.max(1, Math.round(width * scale)); canvas.height = Math.max(1, Math.round(height * scale));
-    ctx.drawImage(media, 0, 0, canvas.width, canvas.height);
-    return ctx.getImageData(0, 0, canvas.width, canvas.height);
-  };
   if (asset.kind === 'image') {
     // Explicitly close decoded pixels instead of leaving hundreds of images in
     // the browser's decoded-image cache as the worker walks the library.
@@ -65,30 +58,29 @@ async function captureFrames(asset: LocalAssetManifest, signal: AbortSignal) {
       try {
         const blob = await (await fetch(asset.previewUrl, { signal })).blob();
         const bitmap = await createImageBitmap(blob);
-        try { return [capture(bitmap, bitmap.width, bitmap.height)]; }
+        try { return [captureSample(canvas, bitmap, bitmap.width, bitmap.height)]; }
         finally { bitmap.close(); canvas.width = canvas.height = 0; }
       } catch { signal.throwIfAborted(); }
     }
     const image = new Image();
-    try { await waitMedia(image, 'load', signal, () => { image.src = asset.previewUrl!; }); return [capture(image, image.naturalWidth, image.naturalHeight)]; }
+    try { await waitMedia(image, 'load', signal, () => { image.src = asset.previewUrl!; }); return [captureSample(canvas, image, image.naturalWidth, image.naturalHeight)]; }
     finally { image.removeAttribute('src'); canvas.width = canvas.height = 0; }
   }
   const video = document.createElement('video'); video.muted = true; video.playsInline = true; video.preload = 'auto';
   try {
     await waitMedia(video, 'loadeddata', signal, () => { video.src = asset.previewUrl!; });
     const samples = [];
-    for (const fraction of [0.2, 0.5, 0.8]) {
+    for (const fraction of clipPositions) {
       const time = Number.isFinite(video.duration) ? video.duration * fraction : 0;
       if (Math.abs(time - video.currentTime) > 0.01) await waitMedia(video, 'seeked', signal, () => { video.currentTime = time; });
-      samples.push(capture(video, video.videoWidth, video.videoHeight));
+      samples.push(captureSample(canvas, video, video.videoWidth, video.videoHeight));
     }
     return samples;
   } finally { video.pause(); video.removeAttribute('src'); video.load(); canvas.width = canvas.height = 0; }
 }
 
 async function identify(frame: ImageData) {
-  const hash = await crypto.subtle.digest('SHA-256', frame.data as Uint8ClampedArray<ArrayBuffer>);
-  const fingerprint = `${frame.width}x${frame.height}:` + [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, '0')).join('');
+  const fingerprint = await frameFingerprint(frame);
   const source = document.createElement('canvas'); source.width = frame.width; source.height = frame.height;
   source.getContext('2d')!.putImageData(frame, 0, 0);
   const small = document.createElement('canvas'); small.width = 9; small.height = 8;
@@ -192,7 +184,11 @@ async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, pr
           }
         } finally { poster.width = poster.height = 0; }
       }
-      onAsset({ ...asset, visual, previewUrl });
+      // Frame position belongs to this clip, not the shared assessment cache.
+      const selected = asset.kind === 'video' && visual.eligible
+        ? { ...visual, frameFraction: clipPositions[images.indexOf(framesByResult.get(visual)!)] }
+        : visual;
+      onAsset({ ...asset, visual: selected, previewUrl });
     }
     check();
   } finally { worker?.terminate(); }

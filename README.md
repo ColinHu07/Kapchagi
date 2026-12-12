@@ -19,7 +19,7 @@ memory. Pause or switch tabs to stop analysis. Choose **Find highlights** to
 continue from saved results. No paid ChatGPT plan or AI API key is needed,
 and photo pixels are not sent to a model server. Slow devices and very large
 imports take longer. Imported media is stored in browser IndexedDB; only small
-320px thumbnails and a single 1280px preview are kept for display. Google imports
+320–448px thumbnails and a single detailed preview are kept for display. The editor reads the selected clip frame from the saved video at up to 2560px on the long side. Google imports
 save each file locally, checkpoint the draft every eight items, and resume while the
 Google selection is valid. Individual web downloads are limited to 64 MB. Up to two transfers run together with at most one clip. The importer decodes one file at a time. If a clip fails, the importer tries a labeled still frame. When AI stalls, only completed assessments and manual picks are kept. Find highlights resumes analysis.
 Import details separate the original selection, metadata filters, downloaded

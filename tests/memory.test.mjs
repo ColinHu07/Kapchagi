@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { makeThumbnail } from '../app/lib/media-store.ts';
+import { makeThumbnail, editorPreview, frameFingerprint } from '../app/lib/media-store.ts';
 
 const code = await readFile(new URL('../public/ai/clip-kernel-v1.wasm', import.meta.url));
 const compiled = new WebAssembly.Module(code);
@@ -82,4 +82,50 @@ test('only one decoder at a time, with cancellation and resource cleanup',async 
   assert.equal(high,1);
   assert.equal(closed,2);
   assert.ok(canvases.every(canvas=>canvas.width===0 && canvas.height===0));
+});
+
+test('Google stills keep all the detail in the saved download',async()=>{
+  const blob=new Blob(['saved image'],{type:'image/jpeg'});
+  assert.equal(await editorPreview(blob,{source:'google-photos',kind:'image',width:4032,height:3024},new AbortController().signal),blob);
+});
+
+test('large clip preview seeks the chosen frame, including in older drafts, and releases it',async t=>{
+  const names=['HTMLVideoElement','document'];
+  const old=names.map(name=>Object.getOwnPropertyDescriptor(globalThis,name));
+  t.after(()=>names.forEach((name,i)=>old[i] ? Object.defineProperty(globalThis,name,old[i]) : delete globalThis[name]));
+  const seeks=[], frames=[], canvases=[];
+  let released=0;
+  const sampled=time=>({width:252,height:448,data:new Uint8ClampedArray([time,0,0,255])});
+  globalThis.HTMLVideoElement=class {
+    duration=10;
+    videoWidth=2160;
+    videoHeight=3840;
+    time=0;
+    set src(value){assert.ok(value.startsWith('blob:'));queueMicrotask(()=>this.onloadeddata?.());}
+    get currentTime(){return this.time;}
+    set currentTime(time){this.time=time;seeks.push(time);queueMicrotask(()=>this.onseeked?.());}
+    removeAttribute(){}
+    pause(){}
+    load(){released++;}
+  };
+  globalThis.document={createElement(tag){
+    if(tag==='video')return new HTMLVideoElement();
+    let time=0;
+    const canvas={
+      getContext:()=>({drawImage(video){time=video.currentTime;},getImageData(){return sampled(time);}}),
+      toBlob(callback,type,quality){frames.push([time,this.width,this.height,quality]);callback(new Blob(['poster'],{type}));}
+    };
+    canvases.push(canvas);return canvas;
+  }};
+  const clip=new Blob(['clip'],{type:'video/mp4'});
+  const source={source:'google-photos',kind:'video',width:2160,height:3840};
+  const signal=new AbortController().signal;
+  await editorPreview(clip,{...source,frameFraction:0.8},signal);
+  assert.deepEqual(seeks,[8]);
+  await editorPreview(clip,{...source,fingerprint:await frameFingerprint(sampled(2))},signal);
+  assert.deepEqual(seeks,[8,2]);
+  await makeThumbnail(clip,'video',signal);
+  assert.deepEqual(frames,[[8,1440,2560,0.96],[2,1440,2560,0.96],[5,180,320,0.8]]);
+  assert.equal(released,3);
+  assert.ok(canvases.every(c=>c.width===0 && c.height===0));
 });

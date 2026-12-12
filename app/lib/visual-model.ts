@@ -5,6 +5,7 @@ export type VisualReason = 'moment' | 'document' | 'routine' | 'object' | 'passi
 export type VisualAssessment = {
   version: string;
   provisional?: boolean;
+  frameFraction?: number;
   eligible: boolean;
   score: number;
   reason: VisualReason;

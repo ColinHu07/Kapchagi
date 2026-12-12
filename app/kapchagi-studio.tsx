@@ -12,7 +12,7 @@ import { analyzeMedia } from './lib/analyze-media';
 import { analyzeVisuals } from './lib/visual-analysis';
 import { emptyImportReport, newestCapture, importCountText, type ImportReport } from './lib/import-report';
 import { importJob } from './lib/google-import-store';
-import { saveMedia, makeThumbnail, restoreThumbnails, storedMedia } from './lib/media-store';
+import { editorPreview, saveMedia, makeThumbnail, restoreThumbnails, storedMedia } from './lib/media-store';
 import { VISUAL_VERSION } from './lib/visual-model';
 import { renderBrowserFilm, type BrowserFilm } from './lib/browser-render';
 import type { LocalAssetManifest, OutputRatio, StoryBeat, StoryProject } from './lib/types';
@@ -365,10 +365,12 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
 function Media({ asset, compact = false, thumbnailOnly = false, crop = 50 }: { asset?: LocalAssetManifest; compact?: boolean; thumbnailOnly?: boolean; crop?: number }) {
   const [failedUrl, setFailedUrl] = useState<string>();
   const [preview, setPreview] = useState<{ key: string; url: string } | null>(null);
-  const key = !compact && !thumbnailOnly && asset?.kind === 'image' ? asset.mediaKey : undefined;
+  const key = !compact && !thumbnailOnly ? asset?.mediaKey : undefined;
+  const kind = asset?.kind, source = asset?.source;
+  const fingerprint = asset?.visual?.fingerprint, frameFraction = asset?.visual?.frameFraction;
   const width = asset?.width ?? 0, height = asset?.height ?? 0;
   useEffect(() => {
-    if (!key) return;
+    if (!key || !kind || !source) return;
     const controller = new AbortController();
     let url: string | undefined;
     // Keep showing the small poster while preparing a single screen-size preview.
@@ -377,19 +379,19 @@ function Media({ asset, compact = false, thumbnailOnly = false, crop = 50 }: { a
       try {
         const media = await storedMedia(key);
         if (!media || controller.signal.aborted) return;
-        const { thumbnail } = await makeThumbnail(media.blob, 'image', controller.signal, { width, height }, 1280);
+        const fullSize = await editorPreview(media.blob, { kind, source, width, height, fingerprint, frameFraction }, controller.signal);
         if (!controller.signal.aborted) {
-          url = URL.createObjectURL(thumbnail);
+          url = URL.createObjectURL(fullSize);
           setPreview({ key, url });
         }
       } catch { /* Keep the existing thumbnail. */ }
     }, 140);
     return () => { clearTimeout(timer); controller.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [key, width, height]);
+  }, [key, kind, source, width, height, fingerprint, frameFraction]);
   const full = key && preview?.key === key ? preview.url : undefined;
   const url = full && full !== failedUrl ? full : asset?.previewUrl;
   if (!url || !asset || url === failedUrl) return <span className="missing-photo"><ImagePlus size={24}/>{!compact && "Preview unavailable. Add the original again."}</span>;
-  if (asset.kind === 'video' && !asset.previewIsImage) return <video src={url} muted playsInline preload="metadata" style={{ objectPosition: `${crop}% 50%` }} aria-label={asset.name}/>;
+  if (asset.kind === 'video' && !asset.previewIsImage && url === asset.previewUrl) return <video src={url} muted playsInline preload="metadata" style={{ objectPosition: `${crop}% 50%` }} aria-label={asset.name}/>;
   // eslint-disable-next-line @next/next/no-img-element
   return <img key={url} onError={() => setFailedUrl(url)} src={url} alt={compact ? '' : asset.name} style={{ objectPosition: `${crop}% 50%` }} loading={compact ? 'lazy' : 'eager'}/>;
 }
