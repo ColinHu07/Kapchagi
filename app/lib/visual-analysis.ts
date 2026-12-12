@@ -1,5 +1,5 @@
 import type { LocalAssetManifest } from './types';
-import { VISUAL_VERSION, type VisualAssessment } from './visual-model';
+import { quickAssessment, VISUAL_VERSION, type VisualAssessment } from './visual-model';
 import VisualWorker from '../workers/visual.worker?worker';
 import { openAssetMedia } from './media-store';
 
@@ -94,6 +94,7 @@ async function identify(frame: ImageData) {
 
 export async function analyzeVisuals(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void) {
   let worker: Worker | undefined;
+  let modelUnavailable = false;
   const check = () => { if (signal.aborted) throw new DOMException('Cancelled', 'AbortError'); };
   const request = (message: object, timeoutMs: number, transfer: Transferable[] = []) => new Promise<VisualAssessment | undefined>((resolve, reject) => {
     const cleanup = () => { clearTimeout(timeout); signal.removeEventListener('abort', abort); worker!.onmessage = null; worker!.onerror = null; };
@@ -114,8 +115,8 @@ export async function analyzeVisuals(assets: LocalAssetManifest[], signal: Abort
     for (let index = 0; index < assets.length; index++) {
       check();
       const asset = assets[index];
-      if (asset.visual?.version === VISUAL_VERSION && asset.visual.reason !== 'unavailable') continue;
-      progress(`Looking through your photos · ${index + 1} of ${assets.length}`);
+      if (asset.visual?.version === VISUAL_VERSION && !asset.visual.provisional && asset.visual.reason !== 'unavailable') continue;
+      progress(`${modelUnavailable ? "Preparing a quick draft" : "Looking through your photos"} · ${index + 1} of ${assets.length}`);
       let images: ImageData[];
       try { images = await frames(asset, signal); }
       catch (error) {
@@ -130,14 +131,23 @@ export async function analyzeVisuals(assets: LocalAssetManifest[], signal: Abort
         const key = `${VISUAL_VERSION}:${identity.fingerprint}`;
         let assessment = await cache('read', key);
         if (!assessment || assessment.version !== VISUAL_VERSION) {
+          const quick = quickAssessment(image.data, identity.fingerprint, identity.perceptualHash);
+          if (modelUnavailable) { assessments.push(quick); continue; }
+          try {
           if (!worker) {
             progress('Loading photo model · first download about 110 MB');
             worker = new VisualWorker();
-            await request({ type: 'init' }, 300000);
+            await request({ type: 'init' }, 45000);
           }
-          progress(`Looking through your photos · ${index + 1} of ${assets.length}`);
-          assessment = (await request({ type: 'image', pixels: image.data.buffer, width: image.width, height: image.height, ...identity }, 60000, [image.data.buffer]))!;
+          progress(`${modelUnavailable ? "Preparing a quick draft" : "Looking through your photos"} · ${index + 1} of ${assets.length}`);
+          assessment = (await request({ type: 'image', pixels: image.data.buffer, width: image.width, height: image.height, ...identity }, 15000, [image.data.buffer]))!;
           await cache('write', key, assessment);
+          } catch {
+            check();
+            worker?.terminate(); worker = undefined;
+            modelUnavailable = true;
+            assessment = quick;
+          }
         }
         assessments.push(assessment);
       }

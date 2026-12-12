@@ -24,6 +24,7 @@ export interface LocalAssetManifest {
   previewUrl?: string;
   mediaKey?: string;
   previewIsImage?: boolean;
+  videoStill?: boolean;
   color: string;
   tags: string[];
   qualityScore: number;

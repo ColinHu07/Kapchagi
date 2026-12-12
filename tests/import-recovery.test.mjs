@@ -38,3 +38,26 @@ test('storage failures stop the import without marking the batch as fully import
  const current=job();await assert.rejects(runImportQueue(current,{signal:new AbortController().signal,progress(){},load:async()=>{throw new Error('Not enough website storage');},checkpoint:async()=>{}}),/website storage/);
  assert.equal(current.report.complete,false);assert.equal(current.completed.length,0);
 });
+
+test('parallel imports span months, cap clips at one, and serialize saves', async () => {
+ const current=job();
+ current.items=current.items.slice(0,12).map((item,i)=>({...item,type:i%3?'PHOTO':'VIDEO',captureTime:'2026-'+['01','06','12'][Math.floor(i/4)]+'-05'}));
+ const started=[]; let active=0, clips=0, peak=0, maxClips=0, writes=0, maxWrites=0;
+ await runImportQueue(current,{signal:new AbortController().signal,concurrency:3,progress(){},async load(item){
+   started.push(item.captureTime.slice(5,7)); peak=Math.max(peak,++active);
+   if(item.type==='VIDEO')maxClips=Math.max(maxClips,++clips);
+   await new Promise(resolve=>setTimeout(resolve,2));
+   active--;if(item.type==='VIDEO')clips--;return {id:item.id};
+ },async checkpoint(){maxWrites=Math.max(maxWrites,++writes);await Promise.resolve();writes--;}});
+ assert.deepEqual(started.slice(0,3),['01','06','12']);assert.equal(peak,3);assert.equal(maxClips,1);assert.equal(maxWrites,1);
+ assert.equal(current.report.imported,12);assert.equal(current.report.pending,0);
+});
+test('quick drafts reject blank pages and group duplicate frames when AI stalls',async()=>{
+ const {quickAssessment,similarImages}=await import('../app/lib/visual-model.ts');
+ const pixels=new Uint8ClampedArray(4096).fill(245);
+ assert.equal(quickAssessment(pixels,'a','0123456789abcdef').eligible,false);
+ for(let i=0;i<pixels.length;i+=32)pixels.set([45,100,145],i);
+ const pick=quickAssessment(pixels,'b','0123456789abcdef');
+ assert.ok(pick.provisional && pick.eligible);
+ assert.ok(similarImages(pick,{...pick,fingerprint:'c'},500));
+});

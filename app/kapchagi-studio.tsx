@@ -52,7 +52,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
 
   useEffect(() => {
     folderInput.current?.setAttribute('webkitdirectory', '');
-    void importJob('read').then(job => setPendingImport(!!job)).catch(() => undefined);
+    void importJob('read').then(job => setPendingImport(!!job && Date.parse(job.expiresAt) > Date.now())).catch(() => undefined);
     const urls = objectUrls.current;
     return () => { aborter.current?.abort(); urls.forEach(url => URL.revokeObjectURL(url)); };
   }, []);
@@ -92,13 +92,23 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   async function findHighlights(nextAssets: LocalAssetManifest[], controller: AbortController, base = project) {
     let analyzed = nextAssets;
     setAssets(nextAssets); setProject(makeProject(nextAssets, seconds, base)); setSelected(0); invalidate();
+    let processed = 0;
     await analyzeVisuals(nextAssets, controller.signal, setBusy, asset => {
       analyzed = analyzed.map(previous => previous.id === asset.id ? asset : previous);
-      setAssets(analyzed);
+      if (++processed % 24 === 0) {
+        setAssets(analyzed);
+        setProject(makeProject(analyzed, seconds, base));
+      }
     });
+    setAssets(analyzed);
     const next = makeProject(analyzed, seconds, base);
     setProject(next);
     const unreadable = analyzed.filter(asset => asset.visual?.reason === 'unavailable').length;
+    await saveLocalProject(next, analyzed);
+    if (analyzed.some(asset => asset.visual?.provisional)) {
+      setNotice(`AI couldn’t finish. Your quick draft uses dates, color and contrast for the remaining photos. Review the picks or try Find highlights again.`);
+      return;
+    }
     setNotice(next.beats.length
       ? `${next.beats.length} highlights chosen from ${analyzed.length} photos & videos. Review them before creating your recap.${unreadable ? ` ${unreadable} could not be analyzed.` : ''}`
       : 'No clear highlights found. Review photos to choose the moments you want.');
@@ -181,7 +191,8 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       const revised = saved.project.selectionVersion === SELECTION_VERSION ? saved.project : makeProject(restored, seconds, saved.project);
       setProject(revised); setAssets(restored); setSelected(0); invalidate();
       const missing = restored.filter(asset => !asset.previewUrl).length;
-      setPendingImport(!!await importJob('read'));
+      const job = await importJob('read');
+      setPendingImport(!!job && Date.parse(job.expiresAt) > Date.now());
       setNotice(missing ? `Your edit is restored. ${missing} older imports need their originals selected once more. New imports stay saved in this browser.` : 'Your photos and edits are restored.');
     } catch { setNotice('This browser could not open the saved scrapbook.'); }
   }
@@ -198,14 +209,16 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       const options = {
         signal: controller.signal,
         progress: (message: string, value: number) => { setBusy(message); setProgress(value); }, remember,
-        onImport: async (asset: LocalAssetManifest | undefined, report: ImportReport) => {
+        onImport: async (asset: LocalAssetManifest | undefined, report: ImportReport, flush: boolean) => {
           if (asset) {
             const previous = workingAssets.find(other => other.id === asset.id);
             if (previous?.previewUrl) { URL.revokeObjectURL(previous.previewUrl); objectUrls.current.delete(previous.previewUrl); }
             workingAssets = [...workingAssets.filter(other => other.id !== asset.id), { ...asset, manual: previous?.manual, excluded: previous?.excluded, visual: previous?.visual }];
           }
           workingProject = { ...workingProject, importReport: report };
-          // Commit every completed download before the next one, so a reload cannot erase the batch.
+          // Media is already on disk. Flush manifests in batches to avoid rewriting
+          // hundreds of signed URLs and the entire draft after every transfer.
+          if (!flush) return;
           await saveLocalProject(workingProject, workingAssets);
           setAssets(workingAssets); setProject(workingProject); setDialog(null); setPickerUrl(''); setPendingImport(true); invalidate();
         },
@@ -217,7 +230,8 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       else setNotice('No photos could be imported. Open Import details to see why, then retry.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch(error) {
-      setPendingImport(!!await importJob('read').catch(() => undefined));
+      const job = await importJob('read').catch(() => undefined);
+      setPendingImport(!!job && Date.parse(job.expiresAt) > Date.now());
       setNotice(controller.signal.aborted ? 'Paused. Downloaded photos are saved; resume the import when you’re ready.' : error instanceof Error ? error.message : 'Google Photos could not finish. Please retry.');
     } finally { setBusy(''); setPickerUrl(''); aborter.current = null; }
   }
@@ -294,7 +308,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
             <div className="photo-strip" aria-label="Selected photos">{project.beats.map((beat, index) => <button key={beat.id} aria-label={`Select photo ${index + 1}`} aria-pressed={selected === index} disabled={!!busy} onClick={() => { setSelected(index); invalidate(); }}><Media asset={assets.find(asset => asset.id === beat.assetId)} compact/><span>{index + 1}</span></button>)}<button className="add-photo" aria-label="Add photos to scrapbook" disabled={!!busy} onClick={() => setDialog('photos')}><Plus size={22}/></button></div>
           </div>
           <aside className="recap-options" aria-label="Recap options">
-            <div className="option-block"><div className="option-label"><h2>Photos</h2><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add</button></div><p className="date-range">Jan 1, 2026 — latest photo</p>{latest && <p className="range-coverage">Imported through {shortDate(latest)}</p>}{report?.latestSelected && <p className="range-coverage">Selection through {shortDate(report.latestSelected)}</p>}<details className="photo-details"><summary>Camera photos & videos <ChevronDown size={15}/></summary><p>Screenshots and images without camera metadata are skipped. AI looks for friends, celebrations, activities, and places across the date range. Documents and routine shots are left out. You can change any choice.</p></details>{report && <details className="photo-details import-details"><summary>Import details <ChevronDown size={15}/></summary><p>{importCountText(report)}</p><ul><li>{report.skipped.screenshot} screenshots / screen recordings</li><li>{report.skipped.camera} without camera metadata</li><li>{report.skipped.date} outside 2026 / invalid dates</li><li>{report.skipped.unsupported} unsupported or still processing</li></ul>{report.failed.length > 0 && <><p>Failed files were not analyzed or counted as highlights.</p><ul className="failed-files">{report.failed.map(item => <li key={item.id}>{item.name}: {item.reason}</li>)}</ul></>}{!report.complete && <p>Import is incomplete. Resume it to include the remaining photos.</p>}</details>}<div className="photo-review-actions">{pendingImport && <button className="underlined" disabled={!!busy} onClick={() => void runGoogleImport()}>{report?.failed.length ? `Retry ${report.failed.length} downloads` : 'Resume import'}</button>}<button className="underlined" disabled={!!busy} onClick={() => { setReviewPage(0); setDialog('review'); }}>Review photos</button>{assets.some(asset => asset.visual?.version !== VISUAL_VERSION || asset.visual.reason === 'unavailable') && <button className="underlined" disabled={!!busy} onClick={() => void retryHighlights()}>Find highlights</button>}</div></div>
+            <div className="option-block"><div className="option-label"><h2>Photos</h2><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add</button></div><p className="date-range">Jan 1, 2026 — latest photo</p>{latest && <p className="range-coverage">Imported through {shortDate(latest)}</p>}{report?.latestSelected && <p className="range-coverage">Selection through {shortDate(report.latestSelected)}</p>}<details className="photo-details"><summary>Camera photos & videos <ChevronDown size={15}/></summary><p>Screenshots and images without camera metadata are skipped. AI looks for friends, celebrations, activities, and places across the date range. Documents and routine shots are left out. You can change any choice.</p></details>{report && <><p className="range-coverage">Last selection · {importCountText(report)}</p>{assets.some(a => a.videoStill) && <p className="range-coverage">{assets.filter(a => a.videoStill).length} videos imported as stills because the clips couldn’t load.</p>}<details className="photo-details import-details"><summary>Import details <ChevronDown size={15}/></summary><ul><li>{report.skipped.screenshot} screenshots / screen recordings</li><li>{report.skipped.camera} without camera metadata</li><li>{report.skipped.date} outside 2026 / invalid dates</li><li>{report.skipped.unsupported} unsupported or still processing</li></ul>{report.failed.length > 0 && <><p>Failed files were not analyzed or counted as highlights.</p><ul className="failed-files">{report.failed.map(item => <li key={item.id}>{item.name}: {item.reason}</li>)}</ul></>}{!report.complete && <p>Import is incomplete. Resume it to include the remaining photos.</p>}</details></>}{!busy && !pendingImport && report?.source === 'google-photos' && !!(report.failed.length || report.pending) && <p className="range-coverage">Google’s selection expired. Use Add to select missing photos again. Your saved photos stay here.</p>}<div className="photo-review-actions">{pendingImport && <button className="underlined" disabled={!!busy} onClick={() => void runGoogleImport()}>{report?.failed.length ? `Retry ${report.failed.length} downloads` : 'Resume import'}</button>}<button className="underlined" disabled={!!busy} onClick={() => { setReviewPage(0); setDialog('review'); }}>Review photos</button>{assets.some(asset => asset.visual?.version !== VISUAL_VERSION || asset.visual.provisional || asset.visual.reason === 'unavailable') && <button className="underlined" disabled={!!busy} onClick={() => void retryHighlights()}>Find highlights</button>}</div></div>
             <div className="option-block"><div className="option-label"><h2>Music</h2><button className="underlined" disabled={!!busy} onClick={() => musicInput.current?.click()}>Change</button></div><div className="song-row"><button className="song-play icon-button" aria-label={songPlaying ? 'Pause music' : 'Play music'} onClick={async () => { if (songPlaying) audio.current?.pause(); else try { await audio.current?.play(); } catch { setNotice('This song cannot be played in your browser. Choose an MP3 or WAV file.'); } }} disabled={!!busy}>{songPlaying ? <Pause size={17}/> : <Play size={17}/>}</button><div><span title={song.name}>{song.name}</span><small>{song.builtin ? 'Included instrumental' : 'Your song'}</small></div></div>{!song.builtin && <button className="reset-song" disabled={!!busy} onClick={() => { audio.current?.pause(); setSong(DEFAULT_SONG); invalidate(); }}>Use included music</button>}</div>
             <div className="option-block"><div className="option-label"><h2>Length</h2><span className="secondary">up to</span></div><div className="choice-group" aria-label="Recap length">{[30,60,90].map(value => <button key={value} aria-pressed={seconds === value} disabled={!!busy} onClick={() => { setSeconds(value); setProject(makeProject(assets, value)); setSelected(0); invalidate(); }}>{value} sec</button>)}</div></div>
             <div className="option-block"><h2>Format</h2><div className="choice-group" aria-label="Video format"><button aria-pressed={ratio === 'landscape'} disabled={!!busy} onClick={() => { setRatio('landscape'); invalidate(); }}><span className="ratio-icon wide"/>Wide</button><button aria-pressed={ratio === 'portrait'} disabled={!!busy} onClick={() => { setRatio('portrait'); invalidate(); }}><span className="ratio-icon tall"/>Tall</button></div></div>
@@ -305,7 +319,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       {busy && busy !== 'Creating your recap' && <div className="import-progress" role="status"><LoaderCircle className="spin" size={20}/><span>{busy}{busy === 'Reading photos' ? ` · ${progress}%` : ''}</span><button className="icon-button" aria-label="Cancel photo import" onClick={() => aborter.current?.abort()}><X size={20}/></button></div>}
     </main>
     <footer className="site-footer"><span>kapchagi © 2026</span></footer>
-    {dialog === 'photos' && <Modal title="Your photos" onClose={() => { if (busy) aborter.current?.abort(); setDialog(null); }}><p className="modal-intro">January 1, 2026 to your latest photo.</p><div className="source-choices"><button disabled={!!busy} onClick={() => fileInput.current?.click()}><ImagePlus size={23}/><span>This device</span><Plus size={18}/></button><button disabled={!!busy} onClick={() => void connectGoogle()}><GoogleMark/><span>Google Photos</span><Plus size={18}/></button><button className="folder-choice" disabled={!!busy} onClick={() => folderInput.current?.click()}><FolderOpen size={23}/><span>A folder / Google Takeout</span><Plus size={18}/></button></div><p className="small-note">Camera photos and videos only. Screenshots are skipped.</p><p className="small-note">AI picks highlights on your device. The first run downloads a photo model (about 110 MB).</p>{pickerUrl && <div className="google-picking" role="status"><p>{busy}</p><a className="button primary" href={pickerUrl} target="_blank" rel="noreferrer">Open Google Photos</a><p className="small-note">Search for 2026. On a computer, click the first photo and Shift-click the last to select a range (up to 2,000 at a time). Tap Done and return here; AI will pick the highlights.</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{busy && !pickerUrl && <div className="google-picking" role="status"><p>{busy} · {progress}%</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{googleConnected && !busy && <button className="underlined disconnect-google" onClick={() => void disconnectGoogle()}>Disconnect Google Photos</button>}{!user && <a className="underlined sign-in" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>}{notice && <p className="inline-notice" role="status">{notice}</p>}</Modal>}
+    {dialog === 'photos' && <Modal title="Your photos" onClose={() => { if (busy) aborter.current?.abort(); setDialog(null); }}><p className="modal-intro">January 1, 2026 to your latest photo. You can add more months in separate selections.</p><div className="source-choices"><button disabled={!!busy} onClick={() => fileInput.current?.click()}><ImagePlus size={23}/><span>This device</span><Plus size={18}/></button><button disabled={!!busy} onClick={() => void connectGoogle()}><GoogleMark/><span>Google Photos</span><Plus size={18}/></button><button className="folder-choice" disabled={!!busy} onClick={() => folderInput.current?.click()}><FolderOpen size={23}/><span>A folder / Google Takeout</span><Plus size={18}/></button></div><p className="small-note">Camera photos and videos only. Screenshots are skipped.</p><p className="small-note">AI picks highlights on your device. The first run downloads a photo model (about 110 MB).</p>{pickerUrl && <div className="google-picking" role="status"><p>{busy}</p><a className="button primary" href={pickerUrl} target="_blank" rel="noreferrer">Open Google Photos</a><p className="small-note">Search for 2026. On a computer, click the first photo and Shift-click the last to select a range (up to 2,000 at a time). Tap Done and return here; AI will pick the highlights.</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{busy && !pickerUrl && <div className="google-picking" role="status"><p>{busy} · {progress}%</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{googleConnected && !busy && <button className="underlined disconnect-google" onClick={() => void disconnectGoogle()}>Disconnect Google Photos</button>}{!user && <a className="underlined sign-in" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>}{notice && <p className="inline-notice" role="status">{notice}</p>}</Modal>}
     {dialog === 'review' && project && <Modal title="Your moments" onClose={() => setDialog(null)}><p className="modal-intro">{project.beats.length} selected from {assets.length}. Tap to add or remove. Your originals stay untouched.</p><div className="review-grid">{[...assets].sort((a, b) => a.captureTime.localeCompare(b.captureTime)).slice(reviewPage * 36, (reviewPage + 1) * 36).map(asset => {
       const included = project.beats.some(beat => beat.assetId === asset.id);
       return <button key={asset.id} className="review-photo" aria-pressed={included} aria-label={`${included ? 'Remove' : 'Include'} ${asset.name}`} disabled={!!busy} onClick={() => togglePhoto(asset)}><Media asset={asset} compact/><span className="review-check">{included ? <Check size={18}/> : <Plus size={18}/>}</span><span className="review-date">{new Date(asset.captureTime).toLocaleDateString('en', { month: 'short', day: 'numeric' })}</span></button>;

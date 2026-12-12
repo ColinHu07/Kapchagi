@@ -5,6 +5,7 @@ export type GoogleImportJob = { sessionId: string; expiresAt: string; items: Goo
 
 export async function runImportQueue(job: GoogleImportJob, options: {
   signal: AbortSignal;
+  concurrency?: number;
   load: (item: GoogleItem) => Promise<LocalAssetManifest>;
   checkpoint: (job: GoogleImportJob, asset?: LocalAssetManifest) => Promise<void>;
   progress: (message: string, percent: number) => void;
@@ -15,22 +16,55 @@ export async function runImportQueue(job: GoogleImportJob, options: {
   job.report.pending = remaining.length;
   job.report.complete = false;
   await options.checkpoint(job);
-  for (let index = 0; index < remaining.length; index++) {
-    options.signal.throwIfAborted();
-    const item = remaining[index];
-    options.progress(`Importing ${job.items.length - remaining.length + index + 1} of ${job.items.length}`, Math.round(index / Math.max(1, remaining.length) * 100));
-    let asset: LocalAssetManifest | undefined;
-    try { asset = await options.load(item); }
-    catch (error) {
-      options.signal.throwIfAborted();
-      if (error instanceof Error && /website storage/.test(error.message)) throw error;
-      job.report.failed.push({ id: item.id, name: item.name, reason: error instanceof Error ? error.message : 'Download failed.' });
-    }
-    if (asset) { completed.add(item.id); job.completed = [...completed]; }
-    job.report.imported = completed.size;
-    job.report.pending = remaining.length - index - 1;
-    await options.checkpoint(job, asset);
+  // Interleave months so a slow batch still covers the year. Serialize saves,
+  // but allow several photo transfers and at most one large video in flight.
+  const months = new Map<string, GoogleItem[]>();
+  for (const item of remaining) {
+    const key = item.captureTime?.slice(0, 7) ?? '';
+    if (!months.has(key)) months.set(key, []);
+    months.get(key)!.push(item);
   }
+  const queue: GoogleItem[] = [];
+  while (queue.length < remaining.length) for (const group of months.values()) {
+    const item = group.shift();
+    if (item) queue.push(item);
+  }
+  let saving = Promise.resolve(), videoBusy = false, stopped = false;
+  async function consume() {
+    while (!stopped && queue.length) {
+      options.signal.throwIfAborted();
+      const index = queue.findIndex(item => !videoBusy || item.type !== 'VIDEO');
+      if (index < 0) return;
+      const [item] = queue.splice(index, 1);
+      if (item.type === 'VIDEO') videoBusy = true;
+      let asset: LocalAssetManifest | undefined, reason = '';
+      try { asset = await options.load(item); }
+      catch (error) {
+        options.signal.throwIfAborted();
+        if (error instanceof Error && /website storage/.test(error.message)) throw error;
+        reason = error instanceof Error ? error.message : 'Download failed.';
+      } finally { if (item.type === 'VIDEO') videoBusy = false; }
+      saving = saving.then(async () => {
+        if (stopped) return;
+        if (asset) { completed.add(item.id); job.completed.push(item.id); }
+        else job.report.failed.push({ id: item.id, name: item.name, reason });
+        job.report.imported = completed.size;
+        job.report.pending--;
+        const done = job.items.length - job.report.pending;
+        options.progress(`${completed.size} imported · ${job.report.selected} selected · ${job.report.pending} left`, Math.round(done / job.items.length * 100));
+        await options.checkpoint(job, asset);
+      });
+      await saving;
+    }
+  }
+  const workers = Array.from({ length: options.concurrency ?? 1 }, () => consume().catch(error => { stopped = true; throw error; }));
+  const results = await Promise.allSettled(workers);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) {
+    if (options.signal.aborted) await options.checkpoint(job);
+    throw failed.reason;
+  }
+  options.signal.throwIfAborted();
   job.report.complete = true;
   await options.checkpoint(job);
   return job.report;

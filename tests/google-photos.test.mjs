@@ -52,6 +52,11 @@ test('built Google integration isolates users and completes the picker flow', as
       return Response.json({access_token:'test-access-token',refresh_token:'test-refresh-token',expires_in:3600,scope:GOOGLE_SCOPE});
     }
     if(url.href==='https://oauth2.googleapis.com/revoke') {revoked=true;return new Response('');}
+    if(url.hostname==='cdn.googlevideo.com') {
+      assert.equal(req.headers.get('authorization'),null);
+      return new Response('clip',{headers:{'content-type':'application/octet-stream'}});
+    }
+    if(url.pathname.endsWith('=dv')) return Response.redirect('https://cdn.googlevideo.com/signed',302);
     assert.match(req.headers.get('authorization'),/^Bearer test-access-token$/);
     if(url.pathname==='/v1/sessions' && req.method==='POST') return Response.json({id:'google-session',pickerUri:'https://photos.google.com/picker/test',expireTime:new Date(Date.now()+3600000).toISOString(),pollingConfig:{pollInterval:'5s',timeoutIn:'600s'}});
     if(url.pathname==='/v1/sessions/google-session') return req.method==='DELETE'?new Response(null,{status:204}):Response.json({mediaItemsSet:true});
@@ -84,6 +89,10 @@ test('built Google integration isolates users and completes the picker flow', as
   assert.equal((await(await request('/api/google-photos/sessions/'+session.id)).json()).mediaItemsSet,true);
   const page=await(await request('/api/google-photos/sessions/'+session.id+'/media')).json();assert.equal(page.items.length,1);assert.equal(page.skipped,2);assert.equal(page.nextPageToken,'next-page');assert.ok(!JSON.stringify(page).includes('googleusercontent.com'));
   const next=await(await request('/api/google-photos/sessions/'+session.id+'/media?pageToken=next-page')).json();assert.equal(next.items[0].id,'photo-2');
+  const clipTicket=await seal({sessionId:session.id,url:photo.mediaFile.baseUrl,kind:'VIDEO'},key,'alice','media',3600);
+  const clipPath='/api/google-photos/content?ticket='+clipTicket;
+  assert.equal((await request(clipPath)).headers.get('content-type'),'video/mp4');
+  assert.equal((await request(clipPath+'&fallback=1')).headers.get('content-type'),'image/jpeg');
   assert.notEqual((await request(page.items[0].contentUrl,{user:'bob'})).status,200);
   const media=await request(page.items[0].contentUrl);assert.equal(media.status,200);assert.equal(media.headers.get('cache-control'),'private, no-store');assert.equal((await media.arrayBuffer()).byteLength,4);
   const expired=await seal({access_token:'expired',refresh_token:'test-refresh-token',expiresAt:0,scope:GOOGLE_SCOPE},key,'alice','tokens');sql.prepare('UPDATE google_connections SET encrypted_tokens=? WHERE user_id=?').run(expired,'alice');

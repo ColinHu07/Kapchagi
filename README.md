@@ -17,8 +17,8 @@ use the browser cache when available. No paid ChatGPT plan or AI API key is need
 and photo pixels are not sent to a model server. Slow devices and very large
 imports take longer. Imported media is stored in browser IndexedDB; only small
 320px previews and the active original are kept for display. Google imports
-checkpoint after each file, retry transient failures, and can resume while the
-Google selection is valid. Individual web downloads are limited to 64 MB.
+save each file locally, checkpoint the draft every eight items, and resume while the
+Google selection is valid. Individual web downloads are limited to 64 MB. Up to three transfers run together, including at most one clip. If a clip fails, the importer tries a labeled still frame. When the AI stalls, a provisional draft uses date coverage, image contrast and color. Find highlights retries AI analysis.
 Import details separate the original selection, metadata filters, downloaded
 files, failed files, and pending files. Missing camera metadata is reported
 separately: it does not prove an image is a screenshot.

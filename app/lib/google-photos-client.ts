@@ -19,7 +19,7 @@ type ImportOptions = {
   signal: AbortSignal;
   progress: (message: string, percent: number) => void;
   remember: (url: string) => string;
-  onImport: (asset: LocalAssetManifest | undefined, report: ImportReport) => Promise<void>;
+  onImport: (asset: LocalAssetManifest | undefined, report: ImportReport, flush: boolean) => Promise<void>;
 };
 export async function pickGooglePhotos(options: ImportOptions & { flow: string; popup: Window | null; picker: (url: string) => void }) {
   let session: Picker | null = null;
@@ -80,13 +80,14 @@ async function listSelection(sessionId: string, expiresAt: string, signal: Abort
 }
 
 async function downloadBlob(url: string, signal: AbortSignal): Promise<Blob> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     signal.throwIfAborted();
     try {
       const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]), cache: 'no-store' });
       if (!response.ok) {
         if ([401, 403, 404, 410].includes(response.status)) throw new Error('This download link expired. Retry downloads to refresh it.');
-        throw new Error(`Google download failed (${response.status}).`);
+        const detail = await response.json().catch(() => null) as { message?: string } | null;
+        throw new Error(detail?.message || `Google download failed (${response.status}).`);
       }
       // Bound each transfer as well as aggregate library memory. Large clips stay in Google Photos.
       const limit = 64 * 1024 * 1024;
@@ -103,7 +104,7 @@ async function downloadBlob(url: string, signal: AbortSignal): Promise<Blob> {
       return new Blob(chunks, { type: response.headers.get('content-type') || 'application/octet-stream' });
     } catch (error) {
       signal.throwIfAborted();
-      if (attempt === 2 || error instanceof Error && /expired|64 MB/.test(error.message)) throw error;
+      if (attempt === 1 || error instanceof Error && /expired|64 MB|could not deliver|could not be downloaded/.test(error.message)) throw error;
       await pause(600 * (attempt + 1), signal);
     }
   }
@@ -112,25 +113,45 @@ async function downloadBlob(url: string, signal: AbortSignal): Promise<Blob> {
 
 async function downloadSelection(job: GoogleImportJob, options: ImportOptions) {
   const { signal } = options;
+  let buffered = 0, first = true;
   const report = await runImportQueue(job, {
-    signal, progress: options.progress,
-    checkpoint: async (current, asset) => { await options.onImport(asset, structuredClone(current.report)); await importJob('write', current); },
+    signal, concurrency: 3, progress: options.progress,
+    checkpoint: async (current, asset) => {
+      const flush = signal.aborted || first || ++buffered >= 8 || current.report.complete || !current.report.pending;
+      first = false;
+      await options.onImport(asset, structuredClone(current.report), flush);
+      if (flush) { await importJob('write', current); buffered = 0; }
+    },
     load: async item => {
       const mediaKey = `google-${item.id}`;
       const cached = await storedMedia(mediaKey);
-      const blob = cached?.blob ?? await downloadBlob(item.contentUrl, signal);
-      const url = URL.createObjectURL(blob);
-      try {
-        const file = new File([blob], item.name, { type: blob.type, lastModified: Date.parse(item.captureTime) });
-        const descriptor = await readMediaDescriptor(file, mediaKey, url);
+      async function prepare(fallback: boolean) {
+        const blob = (!fallback && cached?.blob) || await downloadBlob(item.contentUrl + (fallback ? '&fallback=1' : ''), signal);
+        const video = blob.type.startsWith('video/');
+        const url = URL.createObjectURL(blob);
+        try {
+          const file = new File([blob], video ? item.name : item.name + '.jpg', { type: blob.type, lastModified: Date.parse(item.captureTime) });
+          // Google already supplies camera and capture metadata for photos.
+          const descriptor = video || !item.width || !item.height
+            ? await readMediaDescriptor(file, mediaKey, url)
+            : { id: mediaKey, name: item.name, mimeType: blob.type, size: blob.size, width: item.width, height: item.height,
+                durationMs: 0, captureTime: item.captureTime, camera: item.camera };
+          signal.throwIfAborted();
+          if (!descriptor.width || !descriptor.height) throw new Error('This format could not be opened.');
+          descriptor.name = item.name; descriptor.captureTime = new Date(item.captureTime).toISOString(); descriptor.camera = item.camera;
+          const thumbnail = (!fallback && cached?.thumbnail) || await makeThumbnail(url, video ? 'video' : 'image', signal);
+          if (!cached || fallback) await saveMedia(mediaKey, blob, thumbnail);
+          const [asset] = analyzeMedia([descriptor], 2026);
+          return { ...asset, source: 'google-photos' as const, mediaKey, videoStill: item.type === 'VIDEO' && !video,
+            previewIsImage: true, previewUrl: options.remember(URL.createObjectURL(thumbnail)) };
+        } finally { URL.revokeObjectURL(url); }
+      }
+      try { return await prepare(false); }
+      catch (error) {
         signal.throwIfAborted();
-        if (!descriptor.width || !descriptor.height) throw new Error('Downloaded, but this photo or video format could not be opened.');
-        descriptor.captureTime = new Date(item.captureTime).toISOString(); descriptor.camera = item.camera;
-        const thumbnail = cached?.thumbnail ?? await makeThumbnail(url, item.type === 'VIDEO' ? 'video' : 'image', signal);
-        if (!cached) await saveMedia(mediaKey, blob, thumbnail);
-        const [asset] = analyzeMedia([descriptor], 2026);
-        return { ...asset, source: 'google-photos', mediaKey, previewIsImage: true, previewUrl: options.remember(URL.createObjectURL(thumbnail)) };
-      } finally { URL.revokeObjectURL(url); }
+        if (error instanceof Error && /website storage|expired|busy|connect again/i.test(error.message)) throw error;
+        return prepare(true);
+      }
     },
   });
   if (!report.failed.length) {

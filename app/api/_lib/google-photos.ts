@@ -77,6 +77,24 @@ export async function googleFetch(user: string, url: string, init: RequestInit =
     if (expectedVersion && account.version !== expectedVersion) throw new GooglePhotoError('expired_session', 'Please choose your photos again.', 410);
     response = await perform(account.tokens.access_token);
   }
+  // Media servers can return signed CDN links. Never forward OAuth headers.
+  if (new URL(url).hostname.endsWith('.googleusercontent.com')) {
+    for (let hop = 0; hop < 3 && [301,302,303,307,308].includes(response.status); hop++) {
+      const location = response.headers.get('location');
+      if (!location) break;
+      const target = new URL(location, url);
+      if (target.protocol !== 'https:' || target.port || target.username || target.password ||
+          !/\.(googleusercontent|googlevideo)\.com$/.test(target.hostname)) break;
+      await response.body?.cancel();
+      url = target.href;
+      response = await fetch(url, { redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(30000) });
+    }
+    if (!response.ok) {
+      console.warn('Google media response', { status: response.status });
+      await response.body?.cancel();
+      throw new GooglePhotoError('media_failed', `Google could not deliver this file (${response.status}).`, response.status === 429 ? 429 : 502);
+    }
+  }
   if (!response.ok) throw new GooglePhotoError(response.status === 403 ? 'google_permission' : 'google_request_failed', response.status === 403 ? 'Google Photos access was not granted. Connect again and allow selected photos.' : response.status === 429 ? 'Google Photos is busy. Wait a moment and try again.' : 'Google Photos could not open this selection. Please choose your photos again.', response.status === 429 ? 429 : 502);
   return response;
 }
