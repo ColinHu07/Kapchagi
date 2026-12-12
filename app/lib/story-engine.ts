@@ -5,7 +5,7 @@ import type {
   StoryProject,
 } from "./types";
 import { similarImages, VISUAL_VERSION } from './visual-model';
-export const SELECTION_VERSION = 3;
+export const SELECTION_VERSION = 6;
 
 const ACCENTS = ["#80563d", "#65704d", "#9b8a6f", "#6e7566"];
 const QUARTER_COPY = [
@@ -78,10 +78,32 @@ export function createStoryProject(
   };
 }
 
+// Apply uncertain metadata checks only to automatic picks. A shared photo
+// without EXIF stays reviewable, as do the images Google sent instead of clips.
+const phoneScreens = new Set(['640x1136', '750x1334', '828x1792', '1125x2436', '1170x2532',
+  '1179x2556', '1206x2622', '1242x2208', '1242x2688', '1284x2778', '1290x2796', '1320x2868',
+  '1080x2340', '1080x2400', '1440x3120', '1440x3200']);
+export function likelyScreenCapture(asset: LocalAssetManifest) {
+  if (/screen[ _-]?(shot|record|capture|grab|cap\b)|snipping[ _-]?tool/i.test(asset.name)) return true;
+  if (asset.camera) return false;
+  const short = Math.min(asset.width, asset.height), long = Math.max(asset.width, asset.height);
+  if (phoneScreens.has(`${short}x${long}`)) return true;
+  if (asset.kind !== 'image') return false;
+  // Google may serve a resized JPEG while retaining the original filename.
+  if (short >= 600 && long / short >= 2.14 && long / short <= 2.24) return true;
+  return /\.png$/i.test(asset.name) && short >= 720 &&
+    (Math.abs(long / short - 16 / 9) < 0.002 || Math.abs(long / short - 1.6) < 0.002);
+}
+
+function priority(asset: LocalAssetManifest) {
+  return (asset.visual?.score ?? 0) + (asset.kind === 'video' ? 12 : 0);
+}
+
 export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number) {
   const candidates = assets.filter(asset => !asset.excluded && (asset.manual ||
-    (asset.visual?.version === VISUAL_VERSION && asset.visual.eligible && !asset.visual.provisional)))
-    .sort((a, b) => Number(!!b.manual) - Number(!!a.manual) || (b.visual?.score ?? 0) - (a.visual?.score ?? 0) || a.captureTime.localeCompare(b.captureTime));
+    (asset.visual?.version === VISUAL_VERSION && asset.visual.eligible && !asset.visual.provisional
+      && !asset.videoStill && !likelyScreenCapture(asset))))
+    .sort((a, b) => Number(!!b.manual) - Number(!!a.manual) || priority(b) - priority(a) || a.captureTime.localeCompare(b.captureTime));
   const unique: LocalAssetManifest[] = [];
   for (const asset of candidates) {
     // A deliberate user choice can override duplicate suppression.
@@ -100,7 +122,7 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number)
       const monthCount = months.get(month) ?? 0;
       const dayCount = days.get(day) ?? 0;
       const categoryCount = categories.get(asset.visual?.label ?? '') ?? 0;
-      return (asset.visual?.score ?? 0) + 24 / (1 + monthCount) + 18 / (1 + dayCount) + 6 / (1 + categoryCount);
+      return priority(asset) + 24 / (1 + monthCount) + 18 / (1 + dayCount) + 6 / (1 + categoryCount);
     };
     let best = 0;
     for (let i = 1; i < remaining.length; i++) if (score(remaining[i]) > score(remaining[best])) best = i;

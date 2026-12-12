@@ -1,5 +1,5 @@
 import type { LocalAssetManifest } from './types';
-import { usableFrame, VISUAL_VERSION, type VisualAssessment } from './visual-model';
+import { canRescore, checkLayout, FEATURE_VERSION, frameLayout, LAYOUT_VERSION, loadVisualBank, rescoreAssessment, usableFrame, VISUAL_VERSION, type VisualAssessment, type VisualBank } from './visual-model';
 import VisualWorker from '../workers/visual.worker?worker';
 import { captureSample, clipPositions, frameFingerprint, openAssetMedia, storedMedia, saveMedia } from './media-store';
 
@@ -94,6 +94,26 @@ async function identify(frame: ImageData) {
   return { fingerprint, perceptualHash };
 }
 
+export async function refreshSavedVisuals(assets: LocalAssetManifest[]) {
+  const bank = assets.some(asset => canRescore(asset.visual?.version)) ? await loadVisualBank() : undefined;
+  const refreshed: LocalAssetManifest[] = [];
+  const { signal } = new AbortController();
+  for (const asset of assets) {
+    let visual = bank && asset.visual ? rescoreAssessment(asset.visual, bank) : asset.visual;
+    // Read one small saved poster at a time, including for movies. Do not
+    // reopen the original videos or rerun the model to update a draft.
+    if (visual?.eligible && visual.layoutVersion !== LAYOUT_VERSION && asset.previewIsImage && asset.previewUrl) {
+      try {
+        const [poster] = await captureFrames({ ...asset, kind: 'image' }, signal);
+        visual = checkLayout(visual, frameLayout(poster));
+      } catch { /* Retain the semantic assessment if the poster is missing. */ }
+    }
+    refreshed.push({ ...asset, visual });
+    if (refreshed.length % 48 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  return refreshed;
+}
+
 export async function analyzeVisuals(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void) {
   const scan = () => scanLibrary(assets, signal, progress, onAsset);
   if (!navigator.locks) return scan();
@@ -105,6 +125,7 @@ export async function analyzeVisuals(assets: LocalAssetManifest[], signal: Abort
 
 async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void) {
   let worker: Worker | undefined;
+  let bank: VisualBank | undefined;
 
   const check = () => { if (signal.aborted) throw new DOMException('Cancelled', 'AbortError'); };
   const request = (message: object, timeoutMs: number, transfer: Transferable[] = []) => new Promise<VisualAssessment | undefined>((resolve, reject) => {
@@ -142,9 +163,15 @@ async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, pr
         check();
         const identity = await identify(image);
         check();
-        const key = `${VISUAL_VERSION}:${identity.fingerprint}`;
+        const key = `${FEATURE_VERSION}:${identity.fingerprint}`;
         let assessment = await cache('read', key);
         check();
+        const layout = frameLayout(image);
+        if (assessment && canRescore(assessment.version)) {
+          bank ??= await loadVisualBank();
+          assessment = rescoreAssessment(assessment, bank);
+          check();
+        }
         if (!assessment || assessment.provisional || assessment.version !== VISUAL_VERSION) {
           if (!usableFrame(image.data)) continue;
           if (!worker) {
@@ -160,6 +187,7 @@ async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, pr
           // pause without waiting for the rest of the batch.
           await new Promise(resolve => setTimeout(resolve, 75));
         }
+        assessment = checkLayout(assessment, layout);
         assessments.push(assessment);
         framesByResult.set(assessment, image);
       }
@@ -185,7 +213,7 @@ async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, pr
         } finally { poster.width = poster.height = 0; }
       }
       // Frame position belongs to this clip, not the shared assessment cache.
-      const selected = asset.kind === 'video' && visual.eligible
+      const selected = asset.kind === 'video'
         ? { ...visual, frameFraction: clipPositions[images.indexOf(framesByResult.get(visual)!)] }
         : visual;
       onAsset({ ...asset, visual: selected, previewUrl });

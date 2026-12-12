@@ -71,3 +71,116 @@ test('old color-only drafts cannot fill AI slots, even at high scores',()=>{
  const good=photo('friends','2026-05-02',75);
  assert.deepEqual(selectDiverseAssets([weak,good],102).map(a=>a.id),['friends']);
 });
+
+test('renamed screen grabs and failed video posters stay out of auto picks, with manual review available', () => {
+  const shared = photo('shared', '2026-01-02');
+  const screenshot = {...photo('IMG_9876', '2026-01-03'), width: 1179, height: 2556};
+  const resized = {...photo('resized', '2026-02-02'), width: 1600, height: 734};
+  const camera = {...resized, id: 'camera', camera: 'Phone'};
+  const poster = {...photo('fallback', '2026-03-01'), videoStill: true};
+  const screen = {...photo('Screen Recording', '2026-04-01'), kind: 'video'};
+  assert.deepEqual(selectDiverseAssets([shared,screenshot,resized,camera,poster,screen], 100).map(a=>a.id), ['shared','camera']);
+  assert.equal(selectDiverseAssets([{...screenshot, manual: true}], 100).length, 1);
+});
+
+test('cached scene vectors reject ground and publicity photos and restore candid moments without decoding', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { FEATURE_VERSION, rescoreAssessment } = await import('../app/lib/visual-model.ts');
+  const bank = JSON.parse(await readFile(new URL('../public/ai/moments-v1.json',import.meta.url)));
+  assert.equal(bank.version, VISUAL_VERSION);
+  for (const id of ['ground','promo','document','people','celebration','performance','activity']) {
+    const group=bank.labels.find(label=>label.id===id);
+    const embedding=group.vectors.at(-1).map(value=>Math.round(value*127));
+    const old={...photo(id,'2026-02-01').visual,version:FEATURE_VERSION,embedding,frameFraction:0.8,eligible:group.kind!=='positive'};
+    const result=rescoreAssessment(old,bank);
+    assert.equal(result.eligible,group.kind==='positive',id);
+    assert.equal(result.version,VISUAL_VERSION);
+    assert.equal(result.frameFraction,0.8);
+    assert.equal(result.embedding,embedding);
+    assert.equal(result.fingerprint,old.fingerprint);
+    assert.equal(rescoreAssessment(result,bank),result);
+  }
+});
+
+test('social snapshots can win a close call while screen and ground evidence still veto a near tie',()=>{
+  const bank={labels:[{id:'people',kind:'positive',label:'People',vectors:[[1,0,0]]},{id:'unclear',kind:'neutral',label:'Ordinary',vectors:[[0,1,0]]}]};
+  const frame=[0.23,0.225,0.947];
+  assert.equal(classifyImage(frame,bank,'','').eligible,true);
+  for(const id of ['ground','document','promo']){
+    bank.labels[1].id=id;
+    assert.equal(classifyImage(frame,bank,'','').eligible,false);
+  }
+});
+
+test('a playable clip wins over a similar still but cannot promote rejected frames',()=>{
+  const still=photo('still','2026-09-01',75);
+  still.visual.perceptualHash='0000000000000000';
+  const video={...photo('clip','2026-09-01',67),kind:'video'};
+  video.visual.perceptualHash='fffffff000000000';
+  const lawn={...photo('grass','2026-08-02',90,false),kind:'video'};
+  assert.deepEqual(selectDiverseAssets([still,video,lawn],102).map(a=>a.id),['clip']);
+});
+
+test('mixed one-minute timelines hold clips longer, keep every scene and fit the selected length',()=>{
+  const videos=Array.from({length:102},(_,i)=>i%9===0);
+  for(const pulse of [0,0.5,0.67]){
+    const scenes=filmTimeline(videos.length,60,pulse,videos);
+    assert.equal(scenes.at(-1).end,60);
+    scenes.forEach(({start,end},i)=>{
+      assert.equal(start,scenes[i-1]?.end??0);
+      assert.ok(end-start>0.23);
+      if(videos[i])assert.ok(end-start>1);
+    });
+  }
+});
+
+test('preview and export cue the chosen instant and clamp cuts at either end',async()=>{
+  const { clipStartSeconds, cueClip }=await import('../app/lib/media-store.ts');
+  assert.equal(clipStartSeconds(10,2,0.8),7);
+  assert.equal(clipStartSeconds(10,2,0.02),0);
+  assert.equal(clipStartSeconds(10,2,0.99),8);
+  assert.equal(clipStartSeconds(10,2,0.8,3000),3);
+  assert.equal(clipStartSeconds(0.6,2,0.8),0);
+  const video={duration:10, position:0,get currentTime(){return this.position;},set currentTime(t){this.position=t;queueMicrotask(()=>this.onseeked());}};
+  const controller=new AbortController();
+  await cueClip(video,{frameFraction:0.8},2,0,controller.signal);
+  assert.equal(video.currentTime,7);
+  controller.abort();
+  await assert.rejects(cueClip(video,{},2,0,controller.signal),{name:'AbortError'});
+});
+
+test('the full-frame check rejects ground even if the center crop scored as scenery',async()=>{
+  const {frameLayout,checkLayout}=await import('../app/lib/visual-model.ts');
+  const data=new Uint8ClampedArray(64*64*4);
+  for(let i=0;i<data.length;i+=4){
+    const light=(i/4)%73;
+    data.set([65+light,95+light,69+light,255],i);
+  }
+  const frame={data,width:64,height:64};
+  const scene=photo('field','2026-07-02').visual;
+  assert.equal(checkLayout(scene,frameLayout(frame)).reason,'ground');
+  // Keep the field when the subject is a person in the center.
+  for(let y=20;y<52;y++)for(let x=24;x<40;x++)data.set([178,69,37,255],(y*64+x)*4);
+  const kept=checkLayout(scene,frameLayout(frame));
+  assert.equal(kept.eligible,true);
+  assert.equal(kept.palette.length,48);
+});
+
+test('same-view skyline shots group across exposure changes without merging a different scene',()=>{
+  const view={...photo('view','2026-01-01').visual,perceptualHash:'0000000000000000',palette:Array(48).fill(30)};
+  const next={...view,fingerprint:'next',perceptualHash:'ffffffff00000000',embedding:[0.82,0.57],palette:Array(48).fill(41)};
+  assert.equal(similarImages(view,next,600000),true);
+  assert.equal(similarImages(view,{...next,palette:Array(48).fill(100)},600000),false);
+  assert.equal(similarImages(view,{...next,embedding:[0,1]},600000),false);
+});
+
+test('a portrait with distant subjects above an empty grassy crop stays out of automatic highlights',async()=>{
+  const {frameLayout}=await import('../app/lib/visual-model.ts');
+  const {fitWholeClip}=await import('../app/lib/film-timeline.ts');
+  const data=new Uint8ClampedArray(36*64*4);
+  for(let i=0;i<data.length;i+=4)data.set(i<36*14*4 ? [180,135,114,255] : [76,96,79,255],i);
+  assert.equal(frameLayout({data,width:36,height:64}).lawn,true);
+  assert.equal(fitWholeClip(1080,1920,false),true);
+  assert.equal(fitWholeClip(1080,1920,true),false);
+  assert.equal(fitWholeClip(1920,1080,true),true);
+});

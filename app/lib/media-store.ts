@@ -98,6 +98,27 @@ async function selectFrame(video: HTMLVideoElement, choice: FrameChoice | undefi
   await seekFrame(video, 0.5, signal);
 }
 
+export function clipStartSeconds(duration: number, hold: number, fraction: number, trimStartMs = 0) {
+  if (!Number.isFinite(duration) || duration <= 0) return 0;
+  const start = trimStartMs > 0 ? trimStartMs / 1000 : duration * fraction - hold / 2;
+  return Math.max(0, Math.min(duration - hold, start));
+}
+
+// Seek during preparation, so playback starts on the selected moment instead
+// of flashing the first frame or spending the scene waiting for a seek.
+export async function cueClip(video: HTMLVideoElement, choice: FrameChoice | undefined, hold: number, trimStartMs: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (!Number.isFinite(video.duration) || video.duration <= 0) return 0;
+  let fraction = choice?.frameFraction ?? 0.5;
+  if (!trimStartMs && choice?.frameFraction === undefined && choice?.fingerprint) {
+    await selectFrame(video, choice, signal);
+    fraction = video.currentTime / video.duration;
+  }
+  const start = clipStartSeconds(video.duration, hold, fraction, trimStartMs);
+  await seekFrame(video, start / video.duration, signal);
+  return start;
+}
+
 type PreviewSource = Pick<LocalAssetManifest, 'kind' | 'width' | 'height' | 'source'> & FrameChoice;
 export async function editorPreview(blob: Blob, source: PreviewSource, signal: AbortSignal) {
   signal.throwIfAborted();

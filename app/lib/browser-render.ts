@@ -1,6 +1,6 @@
 import type { LocalAssetManifest, OutputRatio, StoryBeat } from './types';
-import { filmTimeline } from './film-timeline';
-import { openAssetMedia } from './media-store';
+import { filmTimeline, fitWholeClip } from './film-timeline';
+import { cueClip, openAssetMedia } from './media-store';
 
 export type BrowserFilm = { url: string; extension: string; duration: number; blob: Blob };
 
@@ -55,7 +55,7 @@ export async function renderBrowserFilm(options: {
     const total = Math.min(options.seconds, music.duration, selected.length * 4);
     const tempo = findTempo(music);
     const pulse = tempo ? 60 / tempo : 0;
-    const timeline = filmTimeline(selected.length, total, pulse);
+    const timeline = filmTimeline(selected.length, total, pulse, selected.map(beat => byId.get(beat.assetId)?.kind === 'video'));
     const scenes: { beat: StoryBeat; asset: LocalAssetManifest; media?: CanvasImageSource; start: number; end: number; transition: number }[] = selected.map((beat, index) => {
       const asset = byId.get(beat.assetId);
       if (!asset?.previewUrl && !asset?.mediaKey) throw new Error('Some photos need to be selected again before exporting.');
@@ -84,6 +84,8 @@ export async function renderBrowserFilm(options: {
           video.onloadeddata = () => { clearTimeout(timeout); resolve(); };
           video.onerror = () => { clearTimeout(timeout); reject(new Error(`Cannot open ${asset.name}.`)); };
         });
+        check();
+        await cueClip(video, asset.visual, scenes[index].end - scenes[index].start, beat.trimStartMs, options.signal);
         check();
         const gain = context.createGain();
         gain.gain.value = beat.originalAudio ? 0.65 : 0;
@@ -137,7 +139,8 @@ export async function renderBrowserFilm(options: {
       const mh = media instanceof HTMLVideoElement ? media.videoHeight : (media as ImageBitmap).height;
       const crop = portrait ? scene.beat.cropPortrait : scene.beat.cropLandscape;
       const zoom = 1 + Math.min(1, Math.max(0, (time - scene.start) / (scene.end - scene.start))) * 0.025;
-      const scale = Math.max(area.w / mw, area.h / mh) * zoom;
+      const fit = media instanceof HTMLVideoElement && fitWholeClip(mw, mh, portrait);
+      const scale = fit ? Math.min(area.w / mw, area.h / mh) : Math.max(area.w / mw, area.h / mh) * zoom;
       ctx.beginPath(); ctx.rect(area.x, area.y, area.w, area.h); ctx.clip();
       ctx.drawImage(media, area.x - (mw * scale - area.w) * crop.x / 100, area.y - (mh * scale - area.h) * crop.y / 100, mw * scale, mh * scale);
       ctx.restore();
@@ -177,7 +180,6 @@ export async function renderBrowserFilm(options: {
             void prepare(index + 2).catch(() => { cancelReason = 'A photo or clip could not be opened. Please retry the export.'; });
             const video = scenes[index].media;
             if (video instanceof HTMLVideoElement) {
-              video.currentTime = scenes[index].beat.trimStartMs / 1000;
               void video.play().catch(() => { cancelReason = 'A clip could not play. Try exporting it as MP4 first.'; });
             }
           }

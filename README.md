@@ -4,8 +4,9 @@
 
 Google Photos and local imports use a browser-local CLIP model to find visual
 highlights: friends, celebrations, activities, outings, animals, and scenery.
-Documents, routine classroom/work scenes, ordinary objects, uncertain matches,
-and close duplicates are left out. Near-duplicate grouping is stricter within the
+The selector screens for documents, everyday objects, empty ground, promotional
+images and screen captures. It checks filenames, common display dimensions
+and image content. Cropped or renamed screenshots can still slip through. Near-duplicate grouping is stricter within the
 same moment and more conservative across different days. Camera metadata and a
 2026 calendar-year filter run first, without relying on the server clock. The
 recap covers January 1 to the latest photo in the imported selection. The model
@@ -19,9 +20,10 @@ memory. Pause or switch tabs to stop analysis. Choose **Find highlights** to
 continue from saved results. No paid ChatGPT plan or AI API key is needed,
 and photo pixels are not sent to a model server. Slow devices and very large
 imports take longer. Imported media is stored in browser IndexedDB; only small
-320–448px thumbnails and a single detailed preview are kept for display. The editor reads the selected clip frame from the saved video at up to 2560px on the long side. Google imports
+320–448px thumbnails and a single detailed preview are kept for display. Selecting a clip plays a muted loop around its chosen moment. Switching
+clips releases the previous video. Google imports
 save each file locally, checkpoint the draft every eight items, and resume while the
-Google selection is valid. Individual web downloads are limited to 64 MB. Up to two transfers run together with at most one clip. The importer decodes one file at a time. If a clip fails, the importer tries a labeled still frame. When AI stalls, only completed assessments and manual picks are kept. Find highlights resumes analysis.
+Google selection is valid. Individual web downloads are limited to 64 MB. Up to two transfers run together with at most one clip. The importer decodes one file at a time. If a clip fails, the importer tries a still frame for manual review. Automatic picks skip these stills. When AI stalls, only completed assessments and manual picks are kept. Find highlights resumes analysis.
 Import details separate the original selection, metadata filters, downloaded
 files, failed files, and pending files. Missing camera tags alone do not disqualify Google Photos images.
 Google still requires explicitly selecting photos in its picker (up to 2,000 per
@@ -29,7 +31,10 @@ selection). On desktop, click the first and Shift-click the last photo in a rang
 
 Recap lengths target up to 51, 102, or 153 highlights for 30, 60, or 90 seconds;
 weak photos never fill a quota. Choices stay chronological and favor different
-dates. Manual choices survive reselection. Export includes every reviewed photo,
+dates. A playable clip gets priority over a similar still and more time in a
+mixed recap. The preview and export use the same selected moment and adjust
+cut lengths to fit the music. Existing drafts reuse saved whole-image features
+when the scene descriptions change. Manual choices survive reselection. Export includes every reviewed photo,
 with a small look-ahead decode buffer instead of loading every full-size image.
 
 Use `npm run build && npm run start` to check the production worker. Validate with

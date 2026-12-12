@@ -11,7 +11,17 @@
       "A photo of a group of friends enjoying a picnic in a park.",
       "A photo of smiling friends posing together for a group photo.",
       "Friends posing together on a trip in a city at night.",
-      "A group of friends ice skating together and smiling at the camera."
+      "A group of friends ice skating together and smiling at the camera.",
+      "A candid phone snapshot of friends hanging out and having a good time.",
+      "A close up of a person laughing, making a funny face at the camera.",
+      "A selfie of two friends smiling at the camera.",
+      "A group posing for a casual photo at night, taken with a flash.",
+      "A funny candid home video of friends messing around together.",
+      "A smiling person posing for a vacation snapshot.",
+      "A family photo of people hugging each other and smiling.",
+      "A candid photograph of friends posing at a special event.",
+      "Friends at school posing for a fun group picture.",
+      "A selfie of friends in a car on a road trip."
     ]
   },
   {
@@ -22,7 +32,11 @@
       "A photo of people celebrating a birthday with a cake.",
       "Friends celebrating their graduation together.",
       "People celebrating together at a wedding or a party.",
-      "Colorful fireworks lighting up the night sky."
+      "Colorful fireworks lighting up the night sky.",
+      "A home video of friends celebrating at a party at night.",
+      "A brightly lit outdoor festival or parade with a crowd.",
+      "A crowd celebrating New Year’s Eve with lights and confetti.",
+      "Friends dressed up together for prom or a school dance."
     ]
   },
   {
@@ -32,7 +46,10 @@
     "prompts": [
       "A photo of a live music concert with a stage and an audience.",
       "Friends dancing and enjoying a party.",
-      "A colorful dance performance on a stage."
+      "A colorful dance performance on a stage.",
+      "A phone video of a concert from the crowd with stage lights.",
+      "Performers dancing on stage at a live event.",
+      "A live band playing on a stage in front of fans."
     ]
   },
   {
@@ -45,7 +62,14 @@
       "Friends playing a game and having fun together.",
       "A person doing an exciting outdoor sport or activity.",
       "Friends wearing funny costumes and making silly faces.",
-      "A photo of people having fun skiing, swimming or riding a roller coaster."
+      "A photo of people having fun skiing, swimming or riding a roller coaster.",
+      "A home video of friends playing sports together.",
+      "A crowd cheering in the stands at a sports game.",
+      "People doing a funny dance for the camera.",
+      "People playing basketball on a court.",
+      "People running and playing together at the beach.",
+      "A group of people having a blast at an amusement park.",
+      "People hiking together on a mountain trail."
     ]
   },
   {
@@ -62,7 +86,9 @@
       "A photo of a scenic coastline, sea cliffs and waves on a beach.",
       "A photo of a beautiful sunset over the ocean.",
       "A photo of a famous building, monument or scenic city street.",
-      "A photo of a beautiful park with trees, flowers and a garden."
+      "A photo of a beautiful park with trees, flowers and a garden.",
+      "City lights and skyscrapers at night seen from a scenic viewpoint.",
+      "A spectacular mountain vista at sunset."
     ]
   },
   {
@@ -80,7 +106,11 @@
     "kind": "positive",
     "label": "Food & outings",
     "prompts": [
-      "A photo of smiling friends laughing together around a dinner table."
+      "A photo of smiling friends laughing together around a dinner table.",
+      "Friends posing for a picture at a restaurant.",
+      "A group of friends eating a meal and making a toast together.",
+      "A lively night market lit up with colorful lights.",
+      "A street festival with people and holiday decorations."
     ]
   },
   {
@@ -94,7 +124,11 @@
       "A screenshot of a phone app, chat conversation or computer screen.",
       "A photograph of a presentation slide or a whiteboard covered with writing.",
       "A screenshot of social media, text messages, a meme, or a web page.",
-      "A photo of a computer display and monitor bezel."
+      "A photo of a computer display and monitor bezel.",
+      "A screenshot of a video player with captions, icons and playback controls.",
+      "A screen recording of a mobile game or app.",
+      "A screenshot of a social media post with a photo, text and buttons.",
+      "A restaurant menu on the table with hands pointing at the printed food pictures."
     ]
   },
   {
@@ -109,7 +143,10 @@
       "A shopping mall corridor with anonymous shoppers walking away.",
       "A photo of strangers sitting in a restaurant or cafeteria.",
       "A blurry indoor hallway or a restaurant wall.",
-      "A photo of a laptop screen and keyboard taken with a phone."
+      "A photo of a laptop screen and keyboard taken with a phone.",
+      "A person with their back to the camera waiting in line at a food counter.",
+      "A store counter with a menu board and customers ordering food.",
+      "A video of the backs of people walking down an ordinary sidewalk."
     ]
   },
   {
@@ -125,7 +162,8 @@
       "A photograph of a hand, feet or an object taken for reference.",
       "A close up of a takeout box, snack package or food on a counter.",
       "An accidental dark blurry video frame with no visible subject.",
-      "A cropped photo of a torso, hands and a phone."
+      "A cropped photo of a torso, hands and a phone.",
+      "A closeup of food packaging or a product on a store shelf."
     ]
   },
   {
@@ -146,6 +184,34 @@
     "prompts": [
       "An ordinary everyday photograph with no special event.",
       "A photo of an unremarkable indoor scene."
+    ]
+  },
+  {
+    "id": "ground",
+    "kind": "negative",
+    "label": "Empty ground",
+    "prompts": [
+      "A picture looking down at a patch of green grass.",
+      "An empty lawn with sunlight and shadows on the grass.",
+      "An accidental video frame of the ground, dirt or pavement.",
+      "A close-up of plain grass filling the entire frame.",
+      "Looking down at an empty sidewalk or asphalt road.",
+      "A photo of the floor or carpet with no subject.",
+      "A video of a grassy field with patches of dappled sunlight on a lawn.",
+      "An empty patch of mulch and bushes in a playground."
+    ]
+  },
+  {
+    "id": "promo",
+    "kind": "negative",
+    "label": "Promotional image or wallpaper",
+    "prompts": [
+      "A professional promotional photo of a pop music group posing for an album cover.",
+      "A K-pop girl group posing together in a glossy fashion photoshoot.",
+      "A publicity photo of a boy band posing for a poster.",
+      "A screenshot of a celebrity wallpaper or promotional image.",
+      "An advertisement with fashion models posing for a magazine.",
+      "A studio portrait of an idol group on a plain background."
     ]
   }
 ]
