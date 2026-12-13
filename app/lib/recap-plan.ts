@@ -9,6 +9,14 @@ export type RecapScene = {
   transition: number; intro: number;
 };
 
+// A short, beat-marked edit can end just beyond a length preset. Allow up
+// to four extra bars for its final phrase, keeping the photo budget intact.
+export function recapDuration(preset: number, duration: number, count: number, grid?: BeatGrid, finish = true) {
+  const close = grid && duration > preset && duration <= Math.min(90, preset + 16 * grid.period);
+  const limit = finish && close && count * 4 >= duration ? duration : preset;
+  return Math.min(limit, duration, count * 4);
+}
+
 // Gather nearby landscape stills into strips, retaining order within each
 // strip. Never move a shot across a caption, a lock or a chapter heading.
 function groupShots(shots: Shot[], tall: boolean, reveal: boolean) {

@@ -3,7 +3,7 @@ import { detectGrid, embeddedGrid } from './beat-grid';
 import { createRecapIntro } from './recap-intro';
 import { ambience, drawStack, transitionFrame } from './recap-motion';
 import { gradePhoto } from './recap-color';
-import { planRecap, type RecapScene } from './recap-plan';
+import { planRecap, recapDuration, type RecapScene } from './recap-plan';
 import { cueClip, openAssetMedia, storedMedia } from './media-store';
 
 export type BrowserFilm = { url: string; extension: string; duration: number; blob: Blob };
@@ -54,6 +54,7 @@ export async function renderBrowserFilm(options: {
   seconds: number;
   musicUrl: string;
   allowClipAudio?: boolean;
+  finishSong?: boolean;
   signal: AbortSignal;
   onProgress: (value: number) => void;
 }): Promise<BrowserFilm> {
@@ -113,7 +114,7 @@ export async function renderBrowserFilm(options: {
     const byId = new Map(options.assets.map(asset => [asset.id, asset]));
     const selected = options.beats;
     if (!selected.length) throw new Error('Add at least one photo or video.');
-    const total = Math.min(options.seconds, music.duration, selected.length * 4);
+    const total = recapDuration(options.seconds, music.duration, selected.length, markers, options.finishSong);
     const grid = markers ?? detectGrid(music.getChannelData(0), music.sampleRate, total);
     const shots = selected.map(beat => {
       const asset = byId.get(beat.assetId);
@@ -264,7 +265,8 @@ export async function renderBrowserFilm(options: {
     musicGain.gain.setValueAtTime(0, audioStart);
     const level = options.allowClipAudio === false ? 0.94 : 0.74;
     musicGain.gain.linearRampToValueAtTime(level, audioStart + Math.min(0.02, total * 0.1));
-    musicGain.gain.setValueAtTime(level, audioStart + Math.max(total / 2, total - (markers ? 0.15 : 0.85)));
+    const fadeOut = total < music.duration - 0.1 ? (grid ? 4 * grid.period : 1.8) : markers ? 0.15 : 0.85;
+    musicGain.gain.setValueAtTime(level, audioStart + Math.max(total / 2, total - fadeOut));
     musicGain.gain.linearRampToValueAtTime(0, audioStart + total);
     source.start(audioStart);
     await new Promise<void>((resolve, reject) => {

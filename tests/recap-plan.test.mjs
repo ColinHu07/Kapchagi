@@ -5,7 +5,7 @@ import { detectGrid, embeddedGrid } from '../app/lib/beat-grid.ts';
 registerHooks({resolve(specifier, context, next) {
   return next(specifier === './film-timeline' ? './film-timeline.ts' : specifier, context);
 }});
-const { planRecap } = await import('../app/lib/recap-plan.ts');
+const { planRecap, recapDuration } = await import('../app/lib/recap-plan.ts');
 const grid = { offset: 0.09, period: 60 / 128, accents: [8,40,56,88,116,120] };
 const makeShots = count => Array.from({length:count}, (_,i) => ({
   beat: { chapterId: Math.floor(i / 20), caption: '' },
@@ -99,4 +99,21 @@ test('sparse wide stills share the musical break without changing the saved draf
   assert.deepEqual(shots,original);
   shots[18].beat.locked=true;
   assert.ok(!planRecap(shots,true,60,grid).some(s=>s.indices.length>1 && s.indices.includes(18)));
+});
+
+test('a marked short edit finishes on the full outro without changing the 60s selection', () => {
+  const track = { period: 60/128, offset: 0.24, accents: [8,40,64,96,124,128] };
+  const shots = makeShots(72);
+  const total = recapDuration(60,63.97,shots.length,track);
+  assert.equal(total,63.97);
+  const scenes = planRecap(shots,true,total,track);
+  assert.equal(scenes.at(-1).end,total);
+  assert.ok(Math.abs(scenes.at(-1).start-60.24)<1e-6);
+  assert.equal(scenes.flatMap(s=>s.indices).length,72);
+  assert.equal(recapDuration(60,63.97,72,track,false),60);
+  assert.equal(recapDuration(60,63.97,72),60);
+  assert.equal(recapDuration(60,63.97,15,track),60);
+  assert.equal(recapDuration(30,63.97,72,track),30);
+  assert.equal(recapDuration(60,217,72,track),60);
+  assert.equal(recapDuration(60,57,72,track),57);
 });
