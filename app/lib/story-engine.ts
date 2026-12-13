@@ -43,6 +43,7 @@ export function createStoryProject(
   }
 
   const selected = eligible;
+  const edits = new Map(previous?.beats.map(beat => [beat.assetId, beat]));
   const beats: StoryBeat[] = selected.map((asset, index) => ({
     id: `beat-${asset.id}`,
     assetId: asset.id,
@@ -54,7 +55,7 @@ export function createStoryProject(
     originalAudio: asset.kind === "video" && index % 4 === 0,
     cropLandscape: { x: 50, y: 50, zoom: 100 },
     cropPortrait: { x: 50, y: 50, zoom: asset.width > asset.height ? 135 : 105 },
-    ...previous?.beats.find(beat => beat.assetId === asset.id),
+    ...edits.get(asset.id),
     // Keep edits while updating chronological order after a new selection.
     order: index,
   }));
@@ -105,9 +106,29 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number)
       && !asset.videoStill && !likelyScreenCapture(asset))))
     .sort((a, b) => Number(!!b.manual) - Number(!!a.manual) || priority(b) - priority(a) || a.captureTime.localeCompare(b.captureTime));
   const unique: LocalAssetManifest[] = [];
+  // Exact copies can occur months apart. Only compare 512-value vectors
+  // inside the 48-hour window used by similarImages. A manually included
+  // provisional assessment may still match a hash anywhere in the year.
+  const fingerprints = new Set<string>();
+  const windowMs = 48 * 60 * 60 * 1000;
+  const groups = new Map<number, { visual: NonNullable<LocalAssetManifest['visual']>; time: number }[]>();
+  const provisional: NonNullable<LocalAssetManifest['visual']>[] = [];
   for (const asset of candidates) {
-    // A deliberate user choice can override duplicate suppression.
-    if (asset.manual || !unique.some(other => asset.visual && other.visual && similarImages(asset.visual, other.visual, Math.abs(Date.parse(asset.captureTime) - Date.parse(other.captureTime))))) unique.push(asset);
+    const visual = asset.visual;
+    if (!visual) { unique.push(asset); continue; }
+    const time = Date.parse(asset.captureTime);
+    const bucket = Math.floor(time / windowMs);
+    if (!asset.manual) {
+      if (visual.fingerprint && fingerprints.has(visual.fingerprint)) continue;
+      if (provisional.some(other => similarImages(visual, other, Infinity))) continue;
+      const matches = (key: number) => groups.get(key)?.some(other => similarImages(visual, other.visual, Math.abs(time - other.time)));
+      if (matches(bucket) || matches(bucket - 1) || matches(bucket + 1)) continue;
+    }
+    unique.push(asset);
+    if (visual.fingerprint) fingerprints.add(visual.fingerprint);
+    if (visual.provisional) provisional.push(visual);
+    if (!groups.has(bucket)) groups.set(bucket, []);
+    groups.get(bucket)!.push({ visual, time });
   }
   const picked = unique.filter(asset => asset.manual);
   const remaining = unique.filter(asset => !asset.manual);
@@ -124,8 +145,11 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number)
       const categoryCount = categories.get(asset.visual?.label ?? '') ?? 0;
       return priority(asset) + 24 / (1 + monthCount) + 18 / (1 + dayCount) + 6 / (1 + categoryCount);
     };
-    let best = 0;
-    for (let i = 1; i < remaining.length; i++) if (score(remaining[i]) > score(remaining[best])) best = i;
+    let best = 0, bestScore = score(remaining[0]);
+    for (let i = 1; i < remaining.length; i++) {
+      const candidate = score(remaining[i]);
+      if (candidate > bestScore) { best = i; bestScore = candidate; }
+    }
     picked.push(...remaining.splice(best, 1));
     count(picked[picked.length - 1]);
   }

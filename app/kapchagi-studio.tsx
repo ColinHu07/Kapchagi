@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { X, Plus, Play, Pause, Check, ChevronDown, ImagePlus, FolderOpen, LoaderCircle } from 'lucide-react';
+import { checkpointDue, runRecapWork } from './lib/recap-work';
+import { useVisibleMedia } from './use-visible-media';
 import { YearHero } from './year-hero';
 import { createStoryProject, SELECTION_VERSION } from './lib/story-engine';
 import { loadLatestLocalProject, saveLocalProject } from './lib/local-project-store';
@@ -50,16 +52,21 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   const objectUrls = useRef(new Set<string>());
   const activeIndex = Math.min(selected, Math.max(0, (project?.beats.length ?? 0) - 1));
   const activeBeat = project?.beats[activeIndex];
-  const byId = new Map(assets.map(asset => [asset.id, asset]));
+  const byId = useMemo(() => new Map(assets.map(asset => [asset.id, asset])), [assets]);
   const activeAsset = activeBeat && byId.get(activeBeat.assetId);
-  const clips = project?.beats.map(beat => byId.get(beat.assetId)?.kind === 'video') ?? [];
+  const clips = useMemo(() => project?.beats.map(beat => byId.get(beat.assetId)?.kind === 'video') ?? [], [project?.beats, byId]);
   const clipCount = clips.filter(Boolean).length;
   const crop = ratio === 'portrait' ? activeBeat?.cropPortrait.x : activeBeat?.cropLandscape.x;
-  const scene = activeAsset?.kind === 'video' ? filmTimeline(clips.length, Math.min(seconds, clips.length * 4), 0, clips)[activeIndex] : undefined;
+  const timeline = useMemo(() => clips.length ? filmTimeline(clips.length, Math.min(seconds, clips.length * 4), 0, clips) : [], [clips, seconds]);
+  const scene = activeAsset?.kind === 'video' ? timeline[activeIndex] : undefined;
   const clipPreview = scene && activeAsset && activeBeat && !busy && activeAsset.previewUrl
     ? <ClipPreview key={activeAsset.id} asset={activeAsset} crop={crop} portrait={ratio === 'portrait'} hold={scene.end - scene.start} trimStartMs={activeBeat.trimStartMs}/>
     : null;
-  const sample = assets.length > 0 && assets.every(asset => asset.source === 'demo');
+  const sample = useMemo(() => assets.length > 0 && assets.every(asset => asset.source === 'demo'), [assets]);
+  const working = !!busy;
+  const savedProject = useRef<StoryProject | null>(null);
+  const stillCount = useMemo(() => assets.filter(a => a.videoStill).length, [assets]);
+  const unfinished = useMemo(() => assets.some(asset => asset.visual?.version !== VISUAL_VERSION || asset.visual.provisional || asset.visual.reason === 'unavailable'), [assets]);
 
   useEffect(() => {
     folderInput.current?.setAttribute('webkitdirectory', '');
@@ -68,10 +75,12 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     return () => { aborter.current?.abort(); urls.forEach(url => URL.revokeObjectURL(url)); };
   }, []);
   useEffect(() => {
-    if (!project || sample) return;
+    // Imports and scans own their checkpoints. The debounced editor save
+    // would otherwise clone the same embeddings a second time.
+    if (!project || sample || working || project === savedProject.current) return;
     const timer = setTimeout(() => { void saveLocalProject(project, assets).catch(() => undefined); }, 500);
     return () => clearTimeout(timer);
-  }, [project, assets, sample]);
+  }, [project, assets, sample, working]);
   useEffect(() => {
     const observer = new IntersectionObserver(entries => entries.forEach(entry => {
       if (entry.isIntersecting) { entry.target.classList.add('is-visible'); observer.unobserve(entry.target); }
@@ -95,34 +104,52 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     });
     return () => { active = false; };
   }, []);
-  function invalidate() { if (film) URL.revokeObjectURL(film.url); setFilm(null); }
+  function invalidate() {
+    if (film) { URL.revokeObjectURL(film.url); objectUrls.current.delete(film.url); }
+    setFilm(null);
+  }
   function remember(url: string) { objectUrls.current.add(url); return url; }
   function makeProject(nextAssets: LocalAssetManifest[], length = seconds, base = project) {
     return createStoryProject(nextAssets, 2026, Intl.DateTimeFormat().resolvedOptions().timeZone, length, base);
   }
   async function findHighlights(nextAssets: LocalAssetManifest[], controller: AbortController, base = project) {
-    let analyzed = nextAssets;
-    setAssets(nextAssets); setProject(makeProject(nextAssets, seconds, base)); setSelected(0); invalidate();
-    let processed = 0;
+    const analyzed = [...nextAssets];
+    const positions = new Map(analyzed.map((asset, index) => [asset.id, index]));
+    const draft = base ?? makeProject([]);
+    setAssets(nextAssets); setProject(draft); setSelected(0); invalidate();
+    let processed = 0, lastSave = performance.now(), lastProgress = -Infinity;
+    let saving: Promise<void> | undefined;
+    const reportScan = (message: string) => {
+      if (performance.now() - lastProgress < 200 && message.startsWith('Looking through')) return;
+      setBusy(message);
+      lastProgress = performance.now();
+    };
     const pause = () => { if (document.hidden) controller.abort(); };
     document.addEventListener('visibilitychange', pause);
     setScanning(true);
     try {
       pause();
-      await analyzeVisuals(nextAssets, controller.signal, setBusy, asset => {
-        const old = analyzed.find(previous => previous.id === asset.id)?.previewUrl;
+      await analyzeVisuals(nextAssets, controller.signal, reportScan, asset => {
+        const index = positions.get(asset.id)!;
+        const old = analyzed[index].previewUrl;
         if (old && old !== asset.previewUrl) { URL.revokeObjectURL(old); objectUrls.current.delete(old); }
         if (asset.previewUrl) remember(asset.previewUrl);
-        analyzed = analyzed.map(previous => previous.id === asset.id ? asset : previous);
-        if (++processed % 24 === 0) {
-          setAssets(analyzed);
-          setProject(makeProject(analyzed, seconds, base));
+        analyzed[index] = asset;
+        processed++;
+        if (!saving && checkpointDue(processed, performance.now() - lastSave)) {
+          // An interrupted draft will rank its completed assessments on open.
+          saving = saveLocalProject({ ...draft, selectionVersion: undefined }, [...analyzed])
+            .catch(() => undefined).finally(() => { saving = undefined; });
+          processed = 0;
+          lastSave = performance.now();
         }
       });
+      await saving;
     } catch (error) {
-      const partial = makeProject(analyzed, seconds, base);
+      await saving;
+      const partial = makeProject(analyzed, seconds, draft);
       setAssets(analyzed); setProject(partial);
-      await saveLocalProject(partial, analyzed);
+      await saveLocalProject(partial, analyzed); savedProject.current = partial;
       const reason = controller.signal.aborted ? 'Analysis paused.' : error instanceof Error ? error.message : 'AI couldn’t finish.';
       setNotice(`${reason} ${partial.beats.length} highlights saved. Use Find highlights to continue or Review photos to pick your own.`);
       return;
@@ -131,10 +158,10 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       setScanning(false);
     }
     setAssets(analyzed);
-    const next = makeProject(analyzed, seconds, base);
+    const next = makeProject(analyzed, seconds, draft);
     setProject(next);
     const unreadable = analyzed.filter(asset => asset.visual?.reason === 'unavailable').length;
-    await saveLocalProject(next, analyzed);
+    await saveLocalProject(next, analyzed); savedProject.current = next;
     setNotice(next.beats.length
       ? `${next.beats.length} highlights chosen from ${analyzed.length} photos & videos. Review them before creating your recap.${unreadable ? ` ${unreadable} could not be analyzed.` : ''}`
       : 'No clear highlights found. Review photos to choose the moments you want.');
@@ -143,7 +170,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     if (busy) return;
     const controller = new AbortController(); aborter.current = controller;
     setNotice(''); setBusy('Looking through your photos');
-    try { await findHighlights(assets, controller); }
+    try { await runRecapWork(() => findHighlights(assets, controller)); }
     catch (error) { setNotice(controller.signal.aborted ? 'Paused. Your photos are here; find highlights again to continue.' : error instanceof Error ? error.message : 'Photo analysis stopped. Please retry.'); }
     finally { setBusy(''); aborter.current = null; }
   }
@@ -160,12 +187,19 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     setSelected(0); setNotice(''); invalidate();
   }
   async function importFiles(files: File[]) {
+    if (busy || aborter.current) return;
+    try { await runRecapWork(() => readFiles(files)); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not start the import.'); }
+  }
+  async function readFiles(files: File[]) {
     if (busy) return;
     const supported = files.filter(isSupported);
     if (!supported.length) { setNotice('Choose photos or videos from your camera roll.'); return; }
     const controller = new AbortController(); aborter.current = controller;
     setDialog(null); setBusy('Reading photos'); setNotice(''); setProgress(0);
     const urls = new Map<string, string>();
+    const key = (asset: {name: string; size: number; captureTime: string}) => JSON.stringify([asset.name, asset.size, asset.captureTime]);
+    const existing = new Map(assets.map(asset => [key(asset), asset]));
     try {
       const descriptors = [];
       const report = emptyImportReport('local'); report.selected = files.length; report.skipped.unsupported = files.length - supported.length;
@@ -182,7 +216,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
         if (reason) { report.skipped[reason]++; }
         else {
           report.eligible++;
-          const previous = assets.find(other => other.name === descriptor.name && other.size === descriptor.size && other.captureTime === descriptor.captureTime);
+          const previous = existing.get(key(descriptor));
           descriptor.id = previous?.id ?? id;
           try {
             const { thumbnail, ...dimensions } = await makeThumbnail(file, video ? 'video' : 'image', controller.signal);
@@ -198,11 +232,11 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       if (!descriptors.length) throw new Error('No eligible photos found. Choose camera photos with capture metadata, or videos, from January 1, 2026 onward. Screenshots are excluded.');
       const analyzed = analyzeMedia(descriptors, 2026);
       const imported = analyzed.map(asset => {
-        const previous = assets.find(other => other.name === asset.name && other.size === asset.size && other.captureTime === asset.captureTime);
+        const previous = existing.get(key(asset));
         return { ...asset, previewUrl: urls.get(asset.id), id: previous ? previous.id : asset.id, mediaKey: asset.id, previewIsImage: true, manual: previous?.manual, excluded: previous?.excluded };
       });
-      const nextAssets = sample ? imported : [...assets.filter(asset => !imported.some(item => item.id === asset.id)), ...imported];
-      for (const old of assets) if (imported.some(asset => asset.id === old.id) && old.previewUrl) { URL.revokeObjectURL(old.previewUrl); objectUrls.current.delete(old.previewUrl); }
+      const nextAssets = sample ? imported : [...assets.filter(asset => !urls.has(asset.id)), ...imported];
+      for (const old of assets) if (urls.has(old.id) && old.previewUrl) { URL.revokeObjectURL(old.previewUrl); objectUrls.current.delete(old.previewUrl); }
       report.complete = true;
       urls.clear(); // The editor now owns the preview URLs.
       await findHighlights(nextAssets, controller, { ...makeProject(nextAssets), importReport: report });
@@ -221,6 +255,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       if (!saved) { setNotice('No saved scrapbook on this device yet.'); return; }
       const restored = await refreshSavedVisuals(await restoreThumbnails(saved.assets, remember));
       const revised = saved.project.selectionVersion === SELECTION_VERSION ? saved.project : makeProject(restored, seconds, saved.project);
+      savedProject.current = saved.project;
       setProject(revised); setAssets(restored); setSelected(0); invalidate();
       const missing = restored.filter(asset => !asset.previewUrl).length;
       const job = await importJob('read');
@@ -238,26 +273,35 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     const controller = new AbortController(); aborter.current = controller;
     setNotice(''); setBusy(flow ? 'Connecting Google Photos' : 'Resuming import'); setProgress(0);
     let workingAssets = assets;
-    let workingProject = makeProject(workingAssets);
-    try {
+    let workingProject = project ?? makeProject([]);
+    const work = async () => {
       if (!flow && !project) {
         const saved = await loadLatestLocalProject();
         if (saved) { workingAssets = await refreshSavedVisuals(await restoreThumbnails(saved.assets, remember)); workingProject = saved.project; }
       }
+      const imported = new Map(workingAssets.map(asset => [asset.id, asset]));
+      let lastProgress = -Infinity;
       const options = {
+        previous: workingAssets,
         signal: controller.signal,
-        progress: (message: string, value: number) => { setBusy(message); setProgress(value); }, remember,
+        progress: (message: string, value: number) => {
+          if (value > 0 && value < 100 && performance.now() - lastProgress < 200) return;
+          setBusy(message); setProgress(value);
+          lastProgress = performance.now();
+        }, remember,
         onImport: async (asset: LocalAssetManifest | undefined, report: ImportReport, flush: boolean) => {
           if (asset) {
-            const previous = workingAssets.find(other => other.id === asset.id);
+            const previous = imported.get(asset.id);
             if (previous?.previewUrl) { URL.revokeObjectURL(previous.previewUrl); objectUrls.current.delete(previous.previewUrl); }
-            workingAssets = [...workingAssets.filter(other => other.id !== asset.id), { ...asset, manual: previous?.manual, excluded: previous?.excluded, visual: previous?.kind === asset.kind ? previous.visual : undefined }];
+            imported.set(asset.id, { ...asset, manual: previous?.manual, excluded: previous?.excluded });
           }
-          workingProject = { ...workingProject, importReport: report };
           // Media is already on disk. Flush manifests in batches to avoid rewriting
           // hundreds of signed URLs and the entire draft after every transfer.
           if (!flush) return;
+          workingAssets = [...imported.values()];
+          workingProject = { ...workingProject, importReport: report };
           await saveLocalProject(workingProject, workingAssets);
+          savedProject.current = workingProject;
           setAssets(workingAssets); setProject(workingProject); setDialog(null); setPickerUrl(''); setPendingImport(true); invalidate();
         },
       };
@@ -267,7 +311,10 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       if (workingAssets.length) await findHighlights(workingAssets, controller, workingProject);
       else setNotice('No photos could be imported. Open Import details to see why, then retry.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch(error) {
+    };
+    try { await runRecapWork(work); }
+    catch(error) {
+      if (popup && !popup.closed) popup.close();
       const job = await importJob('read').catch(() => undefined);
       setPendingImport(!!job && Date.parse(job.expiresAt) > Date.now());
       setNotice(controller.signal.aborted ? 'Paused. Downloaded photos are saved; resume the import when you’re ready.' : error instanceof Error ? error.message : 'Google Photos could not finish. Please retry.');
@@ -294,7 +341,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     audio.current?.pause(); invalidate(); setBusy('Creating your recap'); setProgress(0); setNotice('');
     const controller = new AbortController(); aborter.current = controller;
     try {
-      const result = await renderBrowserFilm({ beats: project.beats, assets, ratio, seconds, musicUrl: song.url, signal: controller.signal, onProgress: setProgress });
+      const result = await runRecapWork(() => renderBrowserFilm({ beats: project.beats, assets, ratio, seconds, musicUrl: song.url, signal: controller.signal, onProgress: setProgress }));
       remember(result.url); setFilm(result);
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) setNotice(error instanceof Error ? error.message : 'The export stopped. Please try again.');
@@ -306,7 +353,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     audio.current?.pause(); setSongPlaying(false); invalidate();
     setSong({ name: file.name.replace(/\.[^.]+$/, ''), url: remember(URL.createObjectURL(file)), builtin: false });
   }
-  const latest = newestCapture(assets.map(asset => asset.captureTime));
+  const latest = useMemo(() => newestCapture(assets.map(asset => asset.captureTime)), [assets]);
   const report = project?.importReport;
   const shortDate = (date: string) => new Date(date).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' });
 
@@ -362,7 +409,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
             </div>
           </div>
           <aside className="recap-options" aria-label="Recap options">
-            <div className="option-block"><div className="option-label"><h2>Photos</h2><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add</button></div><p className="date-range">Jan 1, 2026 — latest photo</p>{latest && <p className="range-coverage">Imported through {shortDate(latest)}</p>}{report?.latestSelected && <p className="range-coverage">Selection through {shortDate(report.latestSelected)}</p>}<details className="photo-details"><summary>Photo filters <ChevronDown size={15}/></summary><p>Google photos without camera tags get a visual check. Known screenshots are skipped. AI looks for friends, celebrations, activities, and places across the date range. Documents and routine shots are left out. You can change any choice.</p></details>{report && <><p className="range-coverage">Latest import · {importCountText(report)}</p>{assets.some(a => a.videoStill) && <p className="range-coverage">{assets.filter(a => a.videoStill).length} videos only have a still frame. Auto-picks skip them. Add the original clips from your device to play them.</p>}<details className="photo-details import-details"><summary>Import details <ChevronDown size={15}/></summary><ul><li>{report.skipped.screenshot} screenshots / screen recordings</li><li>{report.skipped.camera} without camera metadata</li><li>{report.skipped.date} outside 2026 / invalid dates</li><li>{report.skipped.unsupported} unsupported or still processing</li></ul>{report.failed.length > 0 && <><p>Failed files were not analyzed or counted as highlights.</p><ul className="failed-files">{report.failed.map(item => <li key={item.id}>{item.name}: {item.reason}</li>)}</ul></>}{!report.complete && <p>Import is incomplete. Resume it to include the remaining photos.</p>}</details></>}{!busy && !pendingImport && report?.source === 'google-photos' && !!(report.failed.length || report.pending) && <p className="range-coverage">Google’s selection expired. Use Add to select missing photos again. Your saved photos stay here.</p>}<div className="photo-review-actions">{pendingImport && <button className="underlined" disabled={!!busy} onClick={() => void runGoogleImport()}>{report?.failed.length ? `Retry ${report.failed.length} downloads` : 'Resume import'}</button>}<button className="underlined" disabled={!!busy} onClick={() => { setReviewPage(0); setDialog('review'); }}>Review photos</button>{assets.some(asset => asset.visual?.version !== VISUAL_VERSION || asset.visual.provisional || asset.visual.reason === 'unavailable') && <button className="underlined" disabled={!!busy} onClick={() => void retryHighlights()}>Find highlights</button>}</div></div>
+            <div className="option-block"><div className="option-label"><h2>Photos</h2><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add</button></div><p className="date-range">Jan 1, 2026 — latest photo</p>{latest && <p className="range-coverage">Imported through {shortDate(latest)}</p>}{report?.latestSelected && <p className="range-coverage">Selection through {shortDate(report.latestSelected)}</p>}<details className="photo-details"><summary>Photo filters <ChevronDown size={15}/></summary><p>Google photos without camera tags get a visual check. Known screenshots are skipped. AI looks for friends, celebrations, activities, and places across the date range. Documents and routine shots are left out. You can change any choice.</p></details>{report && <><p className="range-coverage">Latest import · {importCountText(report)}</p>{stillCount > 0 && <p className="range-coverage">{stillCount} videos only have a still frame. Auto-picks skip them. Add the original clips from your device to play them.</p>}<details className="photo-details import-details"><summary>Import details <ChevronDown size={15}/></summary><ul><li>{report.skipped.screenshot} screenshots / screen recordings</li><li>{report.skipped.camera} without camera metadata</li><li>{report.skipped.date} outside 2026 / invalid dates</li><li>{report.skipped.unsupported} unsupported or still processing</li></ul>{report.failed.length > 0 && <><p>Failed files were not analyzed or counted as highlights.</p><ul className="failed-files">{report.failed.map(item => <li key={item.id}>{item.name}: {item.reason}</li>)}</ul></>}{!report.complete && <p>Import is incomplete. Resume it to include the remaining photos.</p>}</details></>}{!busy && !pendingImport && report?.source === 'google-photos' && !!(report.failed.length || report.pending) && <p className="range-coverage">Google’s selection expired. Use Add to select missing photos again. Your saved photos stay here.</p>}<div className="photo-review-actions">{pendingImport && <button className="underlined" disabled={!!busy} onClick={() => void runGoogleImport()}>{report?.failed.length ? `Retry ${report.failed.length} downloads` : 'Resume import'}</button>}<button className="underlined" disabled={!!busy} onClick={() => { setReviewPage(0); setDialog('review'); }}>Review photos</button>{unfinished && <button className="underlined" disabled={!!busy} onClick={() => void retryHighlights()}>Find highlights</button>}</div></div>
             <div className="option-block"><div className="option-label"><h2>Music</h2><button className="underlined" disabled={!!busy} onClick={() => musicInput.current?.click()}>Change</button></div><div className="song-row"><button className="song-play icon-button" aria-label={songPlaying ? 'Pause music' : 'Play music'} onClick={async () => { if (songPlaying) audio.current?.pause(); else try { await audio.current?.play(); } catch { setNotice('This song cannot be played in your browser. Choose an MP3 or WAV file.'); } }} disabled={!!busy}>{songPlaying ? <Pause size={17}/> : <Play size={17}/>}</button><div><span title={song.name}>{song.name}</span><small>{song.builtin ? 'Included instrumental' : 'Your song'}</small></div></div>{!song.builtin && <button className="reset-song" disabled={!!busy} onClick={() => { audio.current?.pause(); setSong(DEFAULT_SONG); invalidate(); }}>Use included music</button>}</div>
             <div className="option-block"><div className="option-label"><h2>Length</h2><span className="secondary">up to</span></div><div className="choice-group" aria-label="Recap length">{[30,60,90].map(value => <button key={value} aria-pressed={seconds === value} disabled={!!busy} onClick={() => { setSeconds(value); setProject(makeProject(assets, value)); setSelected(0); invalidate(); }}>{value} sec</button>)}</div></div>
             <div className="option-block"><h2>Format</h2><div className="choice-group" aria-label="Video format"><button aria-pressed={ratio === 'landscape'} disabled={!!busy} onClick={() => { setRatio('landscape'); invalidate(); }}><span className="ratio-icon wide"/>Wide</button><button aria-pressed={ratio === 'portrait'} disabled={!!busy} onClick={() => { setRatio('portrait'); invalidate(); }}><span className="ratio-icon tall"/>Tall</button></div></div>
@@ -395,17 +442,23 @@ function ClipPreview({ asset, crop = 50, portrait, hold, trimStartMs }: {
   asset: LocalAssetManifest; crop?: number; portrait: boolean; hold: number; trimStartMs: number;
 }) {
   const player = useRef<HTMLVideoElement>(null);
+  const visible = useVisibleMedia(player);
+  const played = useRef(0);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const video = player.current;
-    if (!video) return;
+    if (!video || !visible) return;
     const controller = new AbortController();
     const { signal } = controller;
     let release: (() => void) | undefined;
     let start = 0;
     const fail = () => { if (!signal.aborted) setFailed(true); };
     const play = () => { void video.play().catch(() => { /* Native controls allow manual playback. */ }); };
-    const replay = () => { video.currentTime = start; play(); };
+    const replay = () => {
+      video.pause();
+      video.currentTime = start;
+      if (++played.current < 2) play();
+    };
     const loop = () => {
       if (!video.paused && !video.seeking && video.currentTime >= start + hold) replay();
     };
@@ -415,7 +468,7 @@ function ClipPreview({ asset, crop = 50, portrait, hold, trimStartMs }: {
         signal.throwIfAborted();
         video.ontimeupdate = loop;
         video.onended = replay;
-        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) play();
+        if (!played.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) play();
       } catch { fail(); }
     };
     const timer = setTimeout(async () => {
@@ -432,13 +485,14 @@ function ClipPreview({ asset, crop = 50, portrait, hold, trimStartMs }: {
     return () => {
       clearTimeout(timer);
       controller.abort();
+      if (!video.paused) played.current = 2;
       video.onended = video.ontimeupdate = null;
       video.pause();
       video.removeAttribute('src');
       video.load();
       release?.();
     };
-  }, [asset, hold, trimStartMs, failed]);
+  }, [asset, hold, trimStartMs, failed, visible]);
   if (failed) return <span className="missing-photo">Clip unavailable. Add the original video again.</span>;
   return <video ref={player} poster={asset.previewIsImage ? asset.previewUrl : undefined} aria-label={`Clip preview, ${asset.name}`}
     muted playsInline controls preload="auto" style={{ objectFit: fitWholeClip(asset.width, asset.height, portrait) ? 'contain' : undefined, objectPosition: `${crop}% 50%` }}/>;

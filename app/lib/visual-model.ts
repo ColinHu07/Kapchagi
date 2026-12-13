@@ -6,6 +6,7 @@ export type VisualReason = 'moment' | 'document' | 'routine' | 'object' | 'passi
 export type VisualAssessment = {
   version: string;
   provisional?: boolean;
+  duplicateOf?: string;
   frameFraction?: number;
   eligible: boolean;
   score: number;
@@ -16,7 +17,8 @@ export type VisualAssessment = {
   perceptualHash: string;
   palette?: number[];
   layoutVersion?: number;
-  embedding: number[];
+  // Drafts written before byte packing stored the same integers as JS numbers.
+  embedding: number[] | Int8Array;
 };
 export type VisualLabel = { id: string; kind: 'positive' | 'negative' | 'neutral'; label: string; prompts: string[] };
 export type VisualBank = { version: string; model: string; revision: string; labels: (VisualLabel & { vectors: number[][] })[] };
@@ -71,7 +73,7 @@ export function classifyImage(vector: ArrayLike<number>, bank: VisualBank, finge
   return { version: VISUAL_VERSION, eligible, score: Math.round(Math.max(0, Math.min(100, (social ? 58 : 40) + (positive.similarity - 0.24) * 180 + margin * 220))), reason,
     label: eligible ? positive.label : negative.label, margin, fingerprint, perceptualHash,
     // Whole-image features for local re-ranking and duplicate comparisons.
-    embedding: embedding.map(value => Math.round(value * 127)),
+    embedding: Int8Array.from(embedding, value => Math.round(value * 127)),
   };
 }
 export const LAYOUT_VERSION = 2;
@@ -114,9 +116,11 @@ export function hashDistance(a: string, b: string) {
 }
 export function similarImages(a: VisualAssessment, b: VisualAssessment, timeApart: number) {
   if (a.fingerprint && a.fingerprint === b.fingerprint) return true;
+  // Most cross-month comparisons can end without parsing either hash.
+  if (timeApart >= 48 * 60 * 60 * 1000 && !a.provisional && !b.provisional) return false;
   const hash = hashDistance(a.perceptualHash, b.perceptualHash);
   if (a.provisional || b.provisional) return hash <= (timeApart <= 30 * 60 * 1000 ? 16 : 4);
-  if (timeApart >= 48 * 60 * 60 * 1000 || hash === 64) return false;
+  if (hash === 64) return false;
   const similarity = cosine(a.embedding, b.embedding);
   // Group the same moment despite small changes in pose, framing, or expression.
   // Broader time windows require much stronger visual agreement.

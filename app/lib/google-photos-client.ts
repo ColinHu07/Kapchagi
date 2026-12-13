@@ -3,7 +3,10 @@ import type { LocalAssetManifest } from './types';
 import { emptyImportReport, newestCapture, type ImportReport } from './import-report';
 import { runImportQueue, type GoogleImportJob, type GoogleItem } from './google-import-queue';
 import { importJob } from './google-import-store';
-import { saveMedia, storedMedia, makeThumbnail } from './media-store';
+import { saveMedia, savePoster, storedMedia, makeThumbnail } from './media-store';
+import { readMediaResponse } from './google-media-transfer';
+import { loadLatestLocalProject } from './local-project-store';
+import { VISUAL_VERSION, LAYOUT_VERSION } from './visual-model';
 import { flowKey, flowUrl, googleJson, readFlow, type Picker } from './google-picker-flow';
 export { googleJson } from './google-picker-flow';
 
@@ -16,6 +19,7 @@ function pause(ms: number, signal: AbortSignal) {
 }
 type ImportOptions = {
   signal: AbortSignal;
+  previous?: readonly LocalAssetManifest[];
   progress: (message: string, percent: number) => void;
   remember: (url: string) => string;
   onImport: (asset: LocalAssetManifest | undefined, report: ImportReport, flush: boolean) => Promise<void>;
@@ -88,20 +92,7 @@ async function downloadBlob(url: string, signal: AbortSignal): Promise<Blob> {
         const detail = await response.json().catch(() => null) as { message?: string } | null;
         throw new Error(detail?.message || `Google download failed (${response.status}).`);
       }
-      // Bound each transfer as well as aggregate library memory. Large clips stay in Google Photos.
-      const limit = 64 * 1024 * 1024;
-      if (Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw new Error('This file exceeds the 64 MB web import limit. Use a shorter clip.'); }
-      // Let the browser spool the response instead of retaining every network
-      // chunk in JS and then copying all chunks into a second large allocation.
-      let size = 0;
-      const bounded = response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          size += chunk.byteLength;
-          if (size > limit) throw new Error('This file exceeds the 64 MB web import limit. Use a shorter clip.');
-          controller.enqueue(chunk);
-        },
-      }));
-      return await new Response(bounded, { headers: { 'Content-Type': response.headers.get('content-type') || 'application/octet-stream' } }).blob();
+      return await readMediaResponse(response);
     } catch (error) {
       signal.throwIfAborted();
       if (attempt === 1 || error instanceof Error && /expired|64 MB|could not deliver|could not be downloaded/.test(error.message)) throw error;
@@ -111,32 +102,58 @@ async function downloadBlob(url: string, signal: AbortSignal): Promise<Blob> {
   throw new Error('Download failed.');
 }
 
+// Only trust a visual when both the Google selection and the file already
+// saved on this device match the draft that produced it. Never copy edits,
+// object URLs or additional items from that draft into a fresh selection.
+function priorAnalysis(item: GoogleItem, blob: Blob, previous?: LocalAssetManifest) {
+  const video = blob.type.startsWith('video/');
+  const visual = previous?.visual;
+  const key = `google-${item.id}`;
+  if (!previous || previous.id !== key || previous.mediaKey !== key || previous.source !== 'google-photos' ||
+      previous.name !== item.name || previous.captureTime !== new Date(item.captureTime).toISOString() ||
+      previous.kind !== (video ? 'video' : 'image') || previous.mimeType !== blob.type ||
+      previous.size !== blob.size || !blob.size || !!previous.videoStill !== (item.type === 'VIDEO' && !video) ||
+      (item.type === 'PHOTO' && video) || previous.width <= 0 || previous.height <= 0 ||
+      !visual || visual.version !== VISUAL_VERSION || visual.provisional || visual.reason === 'unavailable' ||
+      (visual.eligible && visual.layoutVersion !== LAYOUT_VERSION)) return;
+  if (video && (!(previous.durationMs > 0) ||
+      (visual.eligible && !(visual.frameFraction !== undefined && visual.frameFraction >= 0 && visual.frameFraction <= 1)))) return;
+  return { visual, width: previous.width, height: previous.height, durationMs: previous.durationMs };
+}
+
 async function downloadSelection(job: GoogleImportJob, options: ImportOptions) {
   const { signal } = options;
-  let buffered = 0, first = true;
+  const previous = options.previous?.length ? options.previous
+    : (await loadLatestLocalProject().catch(() => null))?.assets ?? [];
+  const known = new Map(previous.filter(asset => asset.source === 'google-photos').map(asset => [asset.id, asset]));
+  let buffered = 0, first = true, lastSave = Date.now();
   const report = await runImportQueue(job, {
     signal, concurrency: 2, progress: options.progress,
     checkpoint: async (current, asset) => {
-      const flush = signal.aborted || first || ++buffered >= 8 || current.report.complete || !current.report.pending;
+      const flush = signal.aborted || first || current.report.complete || ++buffered >= 24 || Date.now() - lastSave >= 5000;
       first = false;
       await options.onImport(asset, structuredClone(current.report), flush);
-      if (flush) { await importJob('write', current); buffered = 0; }
+      if (flush) { await importJob('write', current); buffered = 0; lastSave = Date.now(); }
     },
     load: async item => {
       const mediaKey = `google-${item.id}`;
       const cached = await storedMedia(mediaKey);
+      signal.throwIfAborted();
       async function prepare(fallback: boolean) {
         const blob = (!fallback && cached?.blob) || await downloadBlob(item.contentUrl + (fallback ? '&fallback=1' : ''), signal);
         const video = blob.type.startsWith('video/');
-        const preview = !fallback && cached && !video && item.width && item.height
+        const reuse = !fallback && cached ? priorAnalysis(item, blob, known.get(mediaKey)) : undefined;
+        const preview = reuse && cached ? { ...reuse, thumbnail: cached.thumbnail }
+          : !fallback && cached && !video && item.width && item.height
           ? { thumbnail: cached.thumbnail, width: item.width, height: item.height, durationMs: 0 }
           : await makeThumbnail(blob, video ? 'video' : 'image', signal, item);
         signal.throwIfAborted();
         const { thumbnail, width, height, durationMs } = preview;
         if (!cached || fallback) await saveMedia(mediaKey, blob, thumbnail);
+        else if (video && !reuse) await savePoster(mediaKey, thumbnail);
         const [asset] = analyzeMedia([{ id: mediaKey, name: item.name, mimeType: blob.type, size: blob.size,
           width, height, durationMs, captureTime: new Date(item.captureTime).toISOString(), camera: item.camera }], 2026);
-        return { ...asset, source: 'google-photos' as const, mediaKey, videoStill: item.type === 'VIDEO' && !video,
+        return { ...asset, source: 'google-photos' as const, mediaKey, visual: reuse?.visual, videoStill: item.type === 'VIDEO' && !video,
           previewIsImage: true, previewUrl: options.remember(URL.createObjectURL(thumbnail)) };
       }
       try { return await prepare(false); }

@@ -22,5 +22,7 @@ browser. Browser storage caches model files and versioned whole-image features;
 it does not identify people or build face profiles.
 
 This is a scene-similarity model, not a measure of personal meaning or a reliable
-emotion detector. Manual review is part of the workflow. Videos are sampled at
-20%, 50%, and 80% of their duration. Close calls are left for the user to include.
+emotion detector. Manual review is part of the workflow. New scans start with the saved poster, usually
+at 50% of a video. When the poster is blank or shows empty ground, alternate
+frames are checked. At most one usable frame goes through the model per clip.
+The editor and export use the selected position in the original movie. Close calls are left for the user to include.

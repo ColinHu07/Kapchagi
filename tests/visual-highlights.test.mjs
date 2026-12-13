@@ -184,3 +184,26 @@ test('a portrait with distant subjects above an empty grassy crop stays out of a
   assert.equal(fitWholeClip(1080,1920,true),false);
   assert.equal(fitWholeClip(1920,1080,true),true);
 });
+
+test('ranking groups across window edges, keeps distant moments and rejects exact copies anywhere', () => {
+  const a = photo('a', '2026-01-01', 90);
+  const b = photo('b', '2026-01-02', 80);
+  const c = photo('c', '2026-08-02', 80);
+  const copy = photo('copy', '2026-12-03', 60);
+  // Deliberately straddle a bucket boundary by two seconds.
+  const boundary = Math.ceil(Date.parse(a.captureTime) / 172800000) * 172800000;
+  a.captureTime = new Date(boundary - 1000).toISOString();
+  b.captureTime = new Date(boundary + 1000).toISOString();
+  for (const item of [a, b, c, copy]) item.visual.perceptualHash = '1122334455667788';
+  copy.visual.fingerprint = a.visual.fingerprint;
+  assert.deepEqual(selectDiverseAssets([copy, c, b, a], 50).map(a => a.id), ['a', 'c']);
+});
+
+test('a 1,877-item library ranks across the year with saved edits and without re-parsing dates per pair', t => {
+  const assets = Array.from({length:1877}, (_, i) => photo(String(i), new Date(Date.UTC(2026, 0, 1 + (i % 340))).toISOString().slice(0,10)));
+  const parsed = t.mock.method(Date, 'parse');
+  const selected = selectDiverseAssets(assets, 102);
+  assert.equal(selected.length, 102);
+  assert.equal(new Set(selected.map(item => item.captureTime.slice(0, 7))).size, 12);
+  assert.ok(parsed.mock.callCount() <= assets.length);
+});

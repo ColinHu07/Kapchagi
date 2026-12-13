@@ -20,9 +20,16 @@ memory. Pause or switch tabs to stop analysis. Choose **Find highlights** to
 continue from saved results. No paid ChatGPT plan or AI API key is needed,
 and photo pixels are not sent to a model server. Slow devices and very large
 imports take longer. Imported media is stored in browser IndexedDB; only small
-320–448px thumbnails and a single detailed preview are kept for display. Selecting a clip plays a muted loop around its chosen moment. Switching
-clips releases the previous video. Google imports
-save each file locally, checkpoint the draft every eight items, and resume while the
+320–448px thumbnails and a single detailed preview are kept for display.
+Analysis checks the saved poster for each video first. A blank or ground-only
+poster triggers a check for a better frame. A usable midpoint can still miss
+action elsewhere in the clip. To reduce sustained CPU load, large scans yield
+between model runs. The first scan may take longer. Completed assessments are
+saved in batches and reused when the same file is picked again. Opening a
+draft skips a new scan. A visible clip plays its muted selection twice, then
+waits for manual replay. Switching clips releases the previous video. Google
+imports save each file locally and checkpoint the draft every 24 items or
+after five seconds on the next completed item. They can resume while the
 Google selection is valid. Individual web downloads are limited to 64 MB. Up to two transfers run together with at most one clip. The importer decodes one file at a time. If a clip fails, the importer tries a still frame for manual review. Automatic picks skip these stills. When AI stalls, only completed assessments and manual picks are kept. Find highlights resumes analysis.
 Import details separate the original selection, metadata filters, downloaded
 files, failed files, and pending files. Missing camera tags alone do not disqualify Google Photos images.
@@ -35,7 +42,10 @@ dates. A playable clip gets priority over a similar still and more time in a
 mixed recap. The preview and export use the same selected moment and adjust
 cut lengths to fit the music. Existing drafts reuse saved whole-image features
 when the scene descriptions change. Manual choices survive reselection. Export includes every reviewed photo,
-with a small look-ahead decode buffer instead of loading every full-size image.
+with at most three source scenes open at once. Canvas drawing is capped at
+30 frames per second. Longer recaps open with a 2026 reveal and use occasional
+zoom, whip and split transitions. Keep the export tab visible until Save video
+appears. On browsers with Web Locks, only one tab can run a media job at a time.
 
 Use `npm run build && npm run start` to check the production worker. Validate with
 `node --test tests/visual-highlights.test.mjs` on Node 24. Model provenance and

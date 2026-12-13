@@ -1,28 +1,69 @@
 import type { LocalAssetManifest } from './types';
 
 type MediaRecord = { blob: Blob; thumbnail: Blob };
-// Separate disk-backed blobs from small draft manifests. Never load the full library into RAM.
+// Keep the existing store and string keys. Older records include their poster.
+// New posters use compound keys so updating one never rewrites a movie.
+type Original = { blob: Blob; thumbnail?: Blob };
+const posterKey = (key: string) => ['poster', key];
+let connection: Promise<IDBDatabase> | undefined;
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  // Reuse the connection, including concurrent download workers. Safari can
+  // close it when a tab sleeps, so discard the handle on close or upgrade.
+  connection ??= new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('kapchagi-media-v1', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('media');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(new Error('Allow website storage to keep your imported photos.'));
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => { connection = undefined; };
+      db.onversionchange = () => { connection = undefined; db.close(); };
+      resolve(db);
+    };
+    request.onerror = () => { connection = undefined; reject(new Error('Allow website storage to keep your imported photos.')); };
+  });
+  return connection;
+}
+
+async function mediaTransaction<T>(mode: IDBTransactionMode, issue: (store: IDBObjectStore) => () => T): Promise<T> {
+  const db = await openDb();
+  return new Promise<T>((resolve, reject) => {
+    const tx = db.transaction('media', mode);
+    tx.onerror = tx.onabort = () => reject(new Error('Not enough website storage. Free some space, then retry the import.'));
+    try {
+      const result = issue(tx.objectStore('media'));
+      tx.oncomplete = () => resolve(result());
+    } catch (error) {
+      tx.abort();
+      reject(error);
+    }
   });
 }
-async function record<T>(key: string, action: 'read' | 'write', value?: MediaRecord): Promise<T> {
-  const db = await openDb();
-  try {
-    return await new Promise<T>((resolve, reject) => {
-      const transaction = db.transaction('media', action === 'read' ? 'readonly' : 'readwrite');
-      const request = action === 'read' ? transaction.objectStore('media').get(key) : transaction.objectStore('media').put(value, key);
-      transaction.oncomplete = () => resolve(request.result);
-      transaction.onerror = transaction.onabort = () => reject(new Error('Not enough website storage. Free some space, then retry the import.'));
-    });
-  } finally { db.close(); }
+
+export function saveMedia(key: string, blob: Blob, thumbnail: Blob) {
+  return mediaTransaction('readwrite', store => {
+    store.put({ blob }, key);
+    store.put(thumbnail, posterKey(key));
+    return () => undefined;
+  });
 }
-export async function saveMedia(key: string, blob: Blob, thumbnail: Blob) { await record(key, 'write', { blob, thumbnail }); }
-export async function storedMedia(key: string) { return record<MediaRecord | undefined>(key, 'read'); }
+
+export function savePoster(key: string, thumbnail: Blob) {
+  return mediaTransaction('readwrite', store => {
+    store.put(thumbnail, posterKey(key));
+    return () => undefined;
+  });
+}
+
+export function storedMedia(key: string) {
+  return mediaTransaction<MediaRecord | undefined>('readonly', store => {
+    const media = store.get(key);
+    const poster = store.get(posterKey(key));
+    return () => {
+      const original: Original | undefined = media.result;
+      const thumbnail = poster.result ?? original?.thumbnail;
+      return original?.blob && thumbnail ? { blob: original.blob, thumbnail } : undefined;
+    };
+  });
+}
 
 export async function openAssetMedia(asset: LocalAssetManifest): Promise<{ url: string; release: () => void }> {
   if (asset.mediaKey) {
@@ -34,9 +75,27 @@ export async function openAssetMedia(asset: LocalAssetManifest): Promise<{ url: 
 }
 export async function restoreThumbnails(assets: LocalAssetManifest[], remember: (url: string) => string) {
   const restored: LocalAssetManifest[] = [];
-  for (const asset of assets) {
-    const media = asset.mediaKey ? await storedMedia(asset.mediaKey) : undefined;
-    restored.push({ ...asset, previewUrl: media ? remember(URL.createObjectURL(media.thumbnail)) : undefined, previewIsImage: !!media });
+  // Only request small posters. Fall back to the original record for older
+  // imports, in bounded batches instead of one transaction per photo.
+  for (let offset = 0; offset < assets.length; offset += 24) {
+    const batch = assets.slice(offset, offset + 24);
+    const posters = await mediaTransaction('readonly', store => {
+      const results: (Blob | undefined)[] = [];
+      batch.forEach(({ mediaKey }, index) => {
+        if (!mediaKey) return;
+        const poster = store.get(posterKey(mediaKey));
+        poster.onsuccess = () => {
+          if (poster.result) { results[index] = poster.result; return; }
+          const legacy = store.get(mediaKey);
+          legacy.onsuccess = () => { results[index] = legacy.result?.thumbnail; };
+        };
+      });
+      return () => results;
+    });
+    batch.forEach((asset, index) => {
+      const poster = posters[index];
+      restored.push({ ...asset, previewUrl: poster ? remember(URL.createObjectURL(poster)) : undefined, previewIsImage: !!poster });
+    });
   }
   return restored;
 }
