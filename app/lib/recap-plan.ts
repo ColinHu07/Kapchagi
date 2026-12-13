@@ -1,0 +1,149 @@
+import type { BeatGrid } from './beat-grid';
+import type { LocalAssetManifest, StoryBeat } from './types';
+import { filmTimeline } from './film-timeline';
+
+type Shot = { beat: StoryBeat; asset: LocalAssetManifest };
+type Effect = 'whip' | 'split' | 'zoom' | 'cut';
+export type RecapScene = {
+  indices: number[]; start: number; end: number; effect: Effect;
+  transition: number; intro: number;
+};
+
+// Gather nearby landscape stills into strips, retaining order within each
+// strip. Never move a shot across a caption, a lock or a chapter heading.
+function groupShots(shots: Shot[], tall: boolean, reveal: boolean) {
+  const groups = shots.map((_, i) => [i]);
+  if (!tall) return groups;
+  for (let first = reveal ? 1 : 0; first < shots.length; first++) {
+    const lead = shots[first];
+    if (lead.beat.locked || lead.beat.caption || lead.asset.kind !== 'image' || lead.asset.width <= lead.asset.height) continue;
+    const nearby = [first];
+    let fill = lead.asset.height / lead.asset.width, target = 0;
+    for (let j = first + 1; j < Math.min(first + 12, shots.length) && nearby.length < 6; j++) {
+      const { asset, beat } = shots[j];
+      if (beat.locked || beat.caption || beat.chapterId !== lead.beat.chapterId) break;
+      if (asset.kind !== 'image' || asset.width <= asset.height) continue;
+      nearby.push(j);
+      fill += asset.height / asset.width;
+      if (!target && fill >= 2.15) target = nearby.length;
+    }
+    if (nearby.length < 2) continue;
+    // Leave a pair for the next strip or take the last extra photo here.
+    if (target && nearby.length >= target + 2) nearby.length = target;
+    else if (nearby.length === 6) nearby.length = 3;
+    for (const i of nearby) groups[i] = [];
+    groups[first] = nearby;
+    first = nearby[nearby.length - 1];
+  }
+  return groups.filter(g => g.length);
+}
+
+// Find the lowest-cost sequence of boundaries on the music grid. A smooth
+// running-time penalty prevents a long run of clips from using up the tail.
+// Use subdivisions only when there aren't enough beats for all the shots.
+function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: number) {
+  const { period, offset, accents } = grid;
+  const pickup = intro ? Math.round((intro - offset) / period) : 0;
+  const length = (total - offset) / period - pickup;
+  let divisions = 1;
+  while (length * divisions < weights.length && divisions < 8) divisions *= 2;
+  const ticks = Math.round(length * divisions);
+  if (ticks < weights.length || ticks > 2500 || length <= 0) return;
+  const sum = weights.reduce((a,b) => a + b, 0);
+  const previous: Int32Array[] = [];
+  const hits = new Set(accents);
+  let costs = new Float64Array(ticks + 1).fill(Infinity);
+  costs[0] = 0;
+  let ideal = 0;
+  for (let i = 0; i < weights.length; i++) {
+    const span = weights[i] * ticks / sum;
+    ideal += span;
+    const next = new Float64Array(ticks + 1).fill(Infinity);
+    const path = new Int32Array(ticks + 1);
+    const last = i === weights.length - 1;
+    const latest = ticks - (weights.length - 1 - i);
+    for (let stop = last ? ticks : i + 1; stop <= latest; stop++) {
+      const beat = pickup + stop / divisions;
+      const accent = hits.has(beat) ? 14 : beat % 4 === 0 ? 0.32 : Number.isInteger(beat) ? 0.14 : 0;
+      const penalty = 0.10 * ((stop - ideal) / divisions) ** 2 - accent;
+      for (let j = Math.max(i, stop - Math.ceil(span + 6 * divisions)); j < stop; j++) {
+        const cost = costs[j] + penalty + ((stop - j - span) / divisions) ** 2 / Math.max(1, span / divisions);
+        if (cost < next[stop]) { next[stop] = cost; path[stop] = j; }
+      }
+    }
+    costs = next;
+    previous.push(path);
+  }
+  if (!Number.isFinite(costs[ticks])) return;
+  const ends = Array<number>(weights.length);
+  for (let i = ends.length - 1, stop = ticks; i >= 0; i--) {
+    ends[i] = i === ends.length - 1 ? total : offset + (pickup + stop / divisions) * period;
+    stop = previous[i][stop];
+  }
+  return ends;
+}
+
+// With just a handful of wide shots spread through the year, make one
+// chronological highlight strip at a musical break. Keep the opening and
+// closing shots in place. A caption or lock preserves the original chapters.
+function landscapeBreak(shots: Shot[], grid: BeatGrid, start: number, end: number, total: number) {
+  if (shots.some(({beat}) => beat.locked || beat.caption)) return;
+  const wide: number[] = [], regular: number[][] = [];
+  shots.forEach(({asset}, i) => {
+    if (i > 0 && i < shots.length - 1 && asset.kind === 'image' && asset.width > asset.height) wide.push(i);
+    else regular.push([i]);
+  });
+  if (wide.length < 4 || wide.length > 5) return;
+  const cue = grid.accents.map(n => grid.offset + n * grid.period).find(t => t >= start + 6 && t < end - 8);
+  if (!cue) return;
+  const ending = end < total ? regular.pop() : undefined;
+  const weights = regular.map(([i]) => shots[i].asset.kind === 'video' ? 1.95 : 1);
+  const duration = grid.period * (wide.length + 1);
+  const target = weights.reduce((a, b) => a + b, 0) * (cue - start) / (end - start - duration);
+  let index = 0, position = 0;
+  while (index < weights.length - 1 && position < target) position += weights[index++];
+  const before = timedEnds(weights.slice(0, index), cue, grid, start);
+  const after = timedEnds(weights.slice(index), end, grid, cue + duration);
+  if (!before || !after) return;
+  regular.splice(index, 0, wide);
+  if (ending) { regular.push(ending); after.push(total); }
+  return { groups: regular, ends: [...before, cue + duration, ...after] };
+}
+
+export function planRecap(shots: Shot[], tall: boolean, total: number, grid?: BeatGrid): RecapScene[] {
+  if (!shots.length || total <= 0) throw new Error('Choose photos and a playable song first.');
+  const reveal = shots.length >= 16 && total >= 20;
+  const intro = !reveal ? 0 : grid ? grid.offset + grid.period * (grid.period > 0.58 ? 4 : 8) : 3;
+  // Let the closing vocal ring out on one shot when a producer marks a
+  // short outro. Ignore markers beyond an intentionally shortened export.
+  const last = grid?.accents.at(-1);
+  const tail = grid && last !== undefined ? grid.offset + grid.period * last : 0;
+  const outro = reveal && total - tail >= 2 && total - tail <= 4;
+  const interlude = tall && grid && reveal ? landscapeBreak(shots, grid, intro, outro ? tail : total, total) : undefined;
+  const groups = interlude?.groups ?? groupShots(shots, tall, reveal);
+  const weights = groups.map(indices => indices.length > 1 ? indices.length * 1.12 : shots[indices[0]].asset.kind === 'video' ? 1.95 : 1);
+  const timed = interlude?.ends ?? (grid && (outro
+    ? timedEnds(weights.slice(0, -1), tail, grid, intro)?.concat(total)
+    : timedEnds(weights, total, grid, intro)));
+  const fallback = timed ? [] : filmTimeline(shots.length, total, 0, shots.map(s => s.asset.kind === 'video'));
+  let cursor = 0, start = 0, previous = 0, change = -3;
+  const ends = timed ?? groups.map(group => fallback[(cursor += group.length) - 1].end);
+  let effectIndex = 0;
+  return groups.map((indices, i) => {
+    const end = ends[i];
+    const onset = grid ? (start - grid.offset) / grid.period : i;
+    const accent = grid?.accents.includes(Math.round(onset)) && Math.abs(onset - Math.round(onset)) < 0.01;
+    const span = Math.min(previous, end - start);
+    let effect: Effect = 'cut';
+    if (i && span >= 0.38 && (accent || (i - change >= 3 && (indices.length > 1 || Math.abs(onset - Math.round(onset / 4) * 4) < 0.001)))) {
+      effect = indices.length > 1 ? 'split' : (['whip', 'zoom', 'split', 'whip', 'zoom'] as const)[effectIndex++ % 5];
+      if (i === groups.length - 1) effect = 'zoom';
+      change = i;
+    }
+    const transition = effect === 'cut' ? 0 : Math.min(span * 0.40, (grid?.period ?? 0.5) * 0.55, 0.29);
+    const scene = { indices, start, end, effect, transition, intro: !i ? Math.min(intro, end * 0.94) : 0 };
+    previous = end - start;
+    start = end;
+    return scene;
+  });
+}

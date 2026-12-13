@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 registerHooks({ resolve(specifier, context, next) {
   if (specifier === './media-store') return next('./media-store.ts', context);
-  if (specifier === './film-timeline') return next('./film-timeline.ts', context);
+  if (/^\.\/(film-timeline|beat-grid|recap-.+)$/.test(specifier)) return next(specifier + '.ts', context);
   return next(specifier, context);
 } });
 const { renderBrowserFilm } = await import('../app/lib/browser-render.ts');
@@ -25,7 +25,7 @@ test('the year reveal keeps the runtime, with occasional native-style transition
 // large files, actual codec work, or wall-clock delays occur in these tests.
 function simulation(t, { hidden = false, portrait = false } = {}) {
   const stats = { current: 0, peak: 0, closed: 0, frames: 0, clips: 0, music: 0, audioNodes: 0,
-    disconnected: 0, progress: [], captions: new Set(), mask: [], canvases: [], tracksStopped: 0 };
+    disconnected: 0, progress: [], captions: new Set(), masks: 0, posters: 0, canvases: [], tracksStopped: 0 };
   const acquire = () => { stats.peak = Math.max(stats.peak, ++stats.current); };
   const release = () => { stats.current--; };
   let tick = 0;
@@ -33,22 +33,29 @@ function simulation(t, { hidden = false, portrait = false } = {}) {
   const stream = { addTrack(track) { tracks.push(track); }, getTracks: () => tracks };
   class Canvas {
     constructor() { stats.canvases.push(this); }
-    captureStream(fps) { assert.equal(fps, 30); return stream; }
+    captureStream(fps) { assert.equal(fps, undefined, 'apply a single frame limiter at paint time'); return stream; }
     getContext() {
       const stack = [];
       return {
+        canvas: this, globalAlpha: 1, moveTo() {}, lineTo() {}, closePath() {},
+        fill(rule) { assert.equal(rule, 'evenodd'); stats.masks++; },
         save() { stack.push(this.globalAlpha); }, restore() { this.globalAlpha = stack.pop(); },
         beginPath() {}, clip() {}, rect() {}, fillRect() {}, translate() {}, scale() {},
         fillText(text) {
-          if (this.globalCompositeOperation === 'destination-out') stats.mask.push(text);
-          else if (this.globalAlpha === 1) stats.captions.add(text);
+          if (this.globalAlpha === 1) stats.captions.add(text);
         },
         measureText: text => ({ width: text.length * 96 }),
         drawImage(media, ...args) {
           assert.ok(args.every(Number.isFinite));
           if (media instanceof Canvas) return;
           assert.equal(media.released, false);
+          if (this.canvas.width <= 8) return;
+          if (media.width === 320) { stats.posters++; return; }
           if (media instanceof Video) assert.equal(media.playing || tick === 0, true);
+          const [, , w, h] = args;
+          const ratio = media instanceof Video ? 1080/1920 : 4/3;
+          assert.ok(Math.abs(w/h - ratio) < 0.003);
+          assert.ok(w <= this.canvas.width && h <= this.canvas.height);
           stats.frames++;
         }
       };
@@ -91,6 +98,7 @@ function simulation(t, { hidden = false, portrait = false } = {}) {
   const globals = { window: { MediaRecorder: Recorder }, document, HTMLVideoElement: Video, HTMLCanvasElement: Canvas,
     MediaRecorder: Recorder, AudioContext: Audio, fetch: async () => ({ ok: true, arrayBuffer() {}, blob() { return new Blob(); } }),
     createImageBitmap: async (_, resize) => {
+      if (resize.resizeWidth === 320) return { width: 320, height: 240, released: false, close() { this.released = true; } };
       acquire();
       assert.equal(resize.resizeWidth, 1600);
       return { width: 1600, height: 1200, released: false, close() { this.released = true; release(); } };
@@ -113,7 +121,7 @@ function simulation(t, { hidden = false, portrait = false } = {}) {
     Object.defineProperty(globalThis, name, { value, configurable: true });
   }
   const assets = Array.from({ length: 663 }, (_, id) => ({
-    id, kind: id % 3 === 1 ? 'video' : 'image', previewUrl: 'blob:' + id, width: 4000, height: 3000,
+    id, kind: id % 3 === 1 ? 'video' : 'image', previewUrl: 'blob:' + id, previewIsImage: true, width: 4000, height: 3000,
   }));
   const crop = { x: 50, y: 50 };
   const beats = assets.slice(0, 88).map(({ id }) => ({
@@ -133,7 +141,8 @@ for (const portrait of [false, true]) {
     URL.revokeObjectURL(film.url);
     assert.equal(film.duration, 60);
     assert.equal(stats.captions.size, 88);
-    assert.deepEqual(stats.mask, portrait ? ['20', '26'] : ['2026']);
+    assert.ok(stats.masks > 60 && stats.masks <= 91);
+    assert.ok(stats.posters > 800);
     assert.equal(stats.clips, 29);
     assert.equal(stats.music, 1);
     assert.equal(stats.audioNodes, 15);
@@ -145,7 +154,7 @@ for (const portrait of [false, true]) {
     assert.equal(stats.current, 0);
     assert.equal(stats.closed, 1);
     assert.equal(stats.tracksStopped, 2);
-    assert.ok(stats.canvases.every(canvas => !canvas.width && !canvas.height));
+    assert.ok(stats.canvases.every(canvas => (!canvas.width && !canvas.height) || (canvas.width <= 8 && canvas.height <= 8)));
   });
 }
 

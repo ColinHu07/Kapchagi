@@ -1,14 +1,19 @@
 import type { LocalAssetManifest, OutputRatio, StoryBeat } from './types';
-import { filmTimeline, fitWholeClip } from './film-timeline';
+import { detectGrid, embeddedGrid } from './beat-grid';
+import { createRecapIntro } from './recap-intro';
+import { ambience, drawStack, transitionFrame } from './recap-motion';
+import { gradePhoto } from './recap-color';
+import { planRecap, type RecapScene } from './recap-plan';
 import { cueClip, openAssetMedia, storedMedia } from './media-store';
 
 export type BrowserFilm = { url: string; extension: string; duration: number; blob: Blob };
 
 const FPS = 30;
-type Scene = ReturnType<typeof filmTimeline>[number] & {
+type Scene = RecapScene & {
   beat: StoryBeat;
   asset: LocalAssetManifest;
   media?: HTMLVideoElement | ImageBitmap;
+  stack?: ImageBitmap[];
 };
 
 async function loadClip(video: HTMLVideoElement, url: string, name: string, signal: AbortSignal) {
@@ -28,27 +33,17 @@ async function loadClip(video: HTMLVideoElement, url: string, name: string, sign
   });
 }
 
-function ease(value: number) {
-  const p = Math.max(0, Math.min(1, value));
-  return p * p * (3 - 2 * p);
-}
-
-// Draw a reusable alpha mask once. A smaller source crop zooms through the
-// numerals without allocating an oversized canvas, even on Retina displays.
-function yearMask(ctx: CanvasRenderingContext2D, width: number, height: number) {
-  const rows = width < height ? ['20', '26'] : ['2026'];
-  ctx.save();
-  ctx.fillStyle = '#f3eddd';
-  ctx.fillRect(0, 0, width, height);
-  ctx.globalCompositeOperation = 'destination-out';
-  ctx.font = '900 160px "Arial Black", "Helvetica Neue", Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const scale = Math.min(width * 0.90 / ctx.measureText(rows[0]).width, height * 0.84 / (rows.length * 128));
-  ctx.translate(width / 2, height / 2);
-  ctx.scale(scale, scale);
-  rows.forEach((text, i) => ctx.fillText(text, 0, (i - (rows.length - 1) / 2) * 128 + 4));
-  ctx.restore();
+async function loadPhoto(asset: LocalAssetManifest, limit: number, signal: AbortSignal) {
+  const blob = asset.mediaKey ? (await storedMedia(asset.mediaKey))?.blob : await (await fetch(asset.previewUrl!, { signal })).blob();
+  signal.throwIfAborted();
+  if (!blob) throw new Error('This photo is no longer saved in this browser. Add it again.');
+  const resize = Math.max(asset.width, asset.height) > limit ?
+    (asset.width >= asset.height ? { resizeWidth: limit } : { resizeHeight: limit }) : undefined;
+  let bitmap: ImageBitmap;
+  try { bitmap = await gradePhoto(await createImageBitmap(blob, resize)); }
+  catch { throw new Error(`Cannot decode ${asset.name}. Try a JPEG copy.`); }
+  if (signal.aborted) { bitmap.close(); signal.throwIfAborted(); }
+  return bitmap;
 }
 
 // This export records real frames and audio locally. No upload or simulated job.
@@ -58,6 +53,7 @@ export async function renderBrowserFilm(options: {
   ratio: OutputRatio;
   seconds: number;
   musicUrl: string;
+  allowClipAudio?: boolean;
   signal: AbortSignal;
   onProgress: (value: number) => void;
 }): Promise<BrowserFilm> {
@@ -83,6 +79,13 @@ export async function renderBrowserFilm(options: {
   let source: AudioBufferSourceNode | null = null;
   let recorder: MediaRecorder | null = null;
   let frame = 0;
+  const tiles: ImageBitmap[] = [];
+  let intro: ReturnType<typeof createRecapIntro> | undefined;
+  function closeIntro() {
+    intro?.dispose();
+    intro = undefined;
+    for (const image of tiles.splice(0)) image.close();
+  }
   document.addEventListener('visibilitychange', interrupted);
   options.signal.addEventListener('abort', cancel, { once: true });
   try {
@@ -95,24 +98,44 @@ export async function renderBrowserFilm(options: {
     const ctx = canvas.getContext('2d', { alpha: false });
     const snapshot = outgoing.getContext('2d');
     if (!ctx || !snapshot) throw new Error('The video canvas could not start.');
-    stream = canvas.captureStream(FPS);
+    // The audio-clock tick below already limits paints to 30 fps. A
+    // second fixed-rate sampler can miss alternating frames when its
+    // timer and the display refresh fall on opposite sides of a paint.
+    stream = canvas.captureStream();
     for (const track of destination.stream.getAudioTracks()) stream.addTrack(track);
     const response = await fetch(options.musicUrl, { signal });
     if (!response.ok) throw new Error('Your song could not be opened. Choose it again.');
-    const music = await context.decodeAudioData(await response.arrayBuffer());
+    const data = await response.arrayBuffer();
+    // decodeAudioData can detach the buffer. Read markers first.
+    const markers = embeddedGrid(data);
+    const music = await context.decodeAudioData(data);
     signal.throwIfAborted();
     const byId = new Map(options.assets.map(asset => [asset.id, asset]));
     const selected = options.beats;
     if (!selected.length) throw new Error('Add at least one photo or video.');
     const total = Math.min(options.seconds, music.duration, selected.length * 4);
-    const tempo = findTempo(music);
-    const pulse = tempo ? 60 / tempo : 0;
-    const timeline = filmTimeline(selected.length, total, pulse, selected.map(beat => byId.get(beat.assetId)?.kind === 'video'));
-    const scenes: Scene[] = selected.map((beat, index) => {
+    const grid = markers ?? detectGrid(music.getChannelData(0), music.sampleRate, total);
+    const shots = selected.map(beat => {
       const asset = byId.get(beat.assetId);
       if (!asset?.previewUrl && !asset?.mediaKey) throw new Error('Some photos need to be selected again before exporting.');
-      return { beat, asset, ...timeline[index] };
+      return { beat, asset };
     });
+    const scenes: Scene[] = planRecap(shots, options.ratio === 'portrait', total, grid)
+      .map(scene => ({ ...scene, ...shots[scene.indices[0]] }));
+    if (scenes[0].intro) {
+      intro = createRecapIntro(canvas.width, canvas.height);
+      const posters = shots.filter(({ asset }) => asset.previewUrl && asset.previewIsImage);
+      const count = Math.min(20, posters.length);
+      for (let i = 0; i < count; i++) {
+        const { asset } = posters[Math.floor(i * posters.length / count)];
+        try {
+          const poster = await (await fetch(asset.previewUrl!, { signal })).blob();
+          const resize = asset.width > asset.height ? { resizeWidth: 320 } : { resizeHeight: 320 };
+          tiles.push(await createImageBitmap(poster, resize));
+        } catch { /* A missing poster can still have an intact original. */ }
+        signal.throwIfAborted();
+      }
+    }
     async function prepare(index: number) {
       if (index >= scenes.length) return;
       signal.throwIfAborted();
@@ -136,30 +159,30 @@ export async function renderBrowserFilm(options: {
         video.playsInline = true;
         video.preload = 'auto';
         video.loop = true;
-        video.muted = !beat.originalAudio;
+        video.muted = !beat.originalAudio || options.allowClipAudio === false;
         await loadClip(video, original.url, asset.name, signal);
         await cueClip(video, asset.visual, scene.end - scene.start, beat.trimStartMs, signal);
         signal.throwIfAborted();
-        if (beat.originalAudio) {
+        if (!video.muted) {
           gain = context.createGain();
-          gain.gain.value = 0.65;
+          gain.gain.value = 0.27;
           clipAudio = context.createMediaElementSource(video);
           clipAudio.connect(gain).connect(destination);
         }
         scene.media = video;
       } else {
-        // IndexedDB already supplies a blob. Avoid fetching another copy of it.
-        const blob = asset.mediaKey ? (await storedMedia(asset.mediaKey))?.blob : await (await fetch(asset.previewUrl!, { signal })).blob();
-        signal.throwIfAborted();
-        if (!blob) throw new Error('This photo is no longer saved in this browser. Add it again.');
-        const longest = Math.max(asset.width, asset.height);
-        const resize = longest > 1600 ? (asset.width >= asset.height ? { resizeWidth: 1600 } : { resizeHeight: 1600 }) : undefined;
-        let bitmap: ImageBitmap;
-        try { bitmap = await createImageBitmap(blob, resize); }
-        catch { throw new Error(`Cannot decode ${asset.name}. Try a JPEG copy.`); }
-        if (signal.aborted) { bitmap.close(); signal.throwIfAborted(); }
-        scene.media = bitmap;
-        releases.set(index, () => { bitmap.close(); scene.media = undefined; });
+        const photos: ImageBitmap[] = [];
+        releases.set(index, () => {
+          for (const bitmap of photos.splice(0)) bitmap.close();
+          scene.media = scene.stack = undefined;
+        });
+        for (const shot of scene.indices) {
+          const image = await loadPhoto(shots[shot].asset, scene.indices.length > 1 ? 900 : 1600, signal);
+          if (signal.aborted) { image.close(); signal.throwIfAborted(); }
+          photos.push(image);
+        }
+        if (photos.length > 1) scene.stack = photos;
+        scene.media = photos[0];
       }
     }
     // Decode serially. Keep only the active scene and two upcoming scenes.
@@ -173,7 +196,7 @@ export async function renderBrowserFilm(options: {
     const musicGain = context.createGain();
     source.connect(musicGain).connect(destination);
     const chunks: Blob[] = [];
-    recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 3500000 });
+    recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 5500000, audioBitsPerSecond: 192000 });
     const finished = new Promise<Blob>((resolve, reject) => {
       recorder!.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
       recorder!.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
@@ -185,71 +208,53 @@ export async function renderBrowserFilm(options: {
     });
     // Keep a handler attached even if a separate render error triggers cleanup.
     void finished.catch(() => undefined);
-    let maskReady = false;
-    const draw = (scene: Scene, time: number, alpha = 1, push = 1) => {
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = '#f3eddd'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-      const portrait = options.ratio === 'portrait';
-      const margin = portrait ? 44 : 72;
-      const area = { x: margin, y: margin, w: canvas.width - margin * 2, h: canvas.height - margin * 2 - (scene.beat.caption ? 78 : 30) };
-      ctx.fillStyle = '#fffdf6'; ctx.fillRect(area.x - 12, area.y - 12, area.w + 24, area.h + 24);
+    const { width, height } = canvas;
+    const draw = (scene: Scene, time: number) => {
       const media = scene.media!;
-      const mw = media instanceof HTMLVideoElement ? media.videoWidth : (media as ImageBitmap).width;
-      const mh = media instanceof HTMLVideoElement ? media.videoHeight : (media as ImageBitmap).height;
-      const crop = portrait ? scene.beat.cropPortrait : scene.beat.cropLandscape;
-      const zoom = 1 + Math.min(1, Math.max(0, (time - scene.start) / (scene.end - scene.start))) * 0.025;
-      const fit = media instanceof HTMLVideoElement && fitWholeClip(mw, mh, portrait);
-      const scale = fit ? Math.min(area.w / mw, area.h / mh) : Math.max(area.w / mw, area.h / mh) * zoom * push;
-      const x = area.x - (mw * scale - area.w) * crop.x / 100;
-      const y = area.y - (mh * scale - area.h) * crop.y / 100;
-      ctx.beginPath(); ctx.rect(area.x, area.y, area.w, area.h); ctx.clip();
-      ctx.drawImage(media, x, y, mw * scale, mh * scale);
-      if (scene.reveal && time < scene.end * 0.80) {
-        const rect = fit ? { x, y, w: mw * scale, h: mh * scale } : area;
-        if (!maskReady) { yearMask(snapshot, rect.w, rect.h); maskReady = true; }
-        const p = time / scene.end;
-        const fraction = 1 / (1 + p * 0.14 + 5 * ease((p - 0.37) / 0.43) ** 3);
-        ctx.globalAlpha = 1 - ease((p - 0.57) / 0.23);
-        ctx.drawImage(outgoing, (1 - fraction) * rect.w * 0.38, (1 - fraction) * rect.h * 0.5,
-          rect.w * fraction, rect.h * fraction, rect.x, rect.y, rect.w, rect.h);
+      ctx.save();
+      const elapsed = Math.max(0, time - scene.start);
+      if (scene.stack) {
+        drawStack(ctx, scene.stack, elapsed / (scene.end - scene.start), elapsed / (grid?.period ?? 0.5));
+      } else {
+        const mw = media instanceof HTMLVideoElement ? media.videoWidth : media.width;
+        const mh = media instanceof HTMLVideoElement ? media.videoHeight : media.height;
+        const scale = Math.min(width / mw, height / mh);
+        const w = Math.round(mw * scale), h = Math.round(mh * scale);
+        if (w < width || h < height) ctx.drawImage(ambience(media), 0, 0, width, height);
+        ctx.drawImage(media, Math.floor((width - w) / 2), Math.floor((height - h) / 2), w, h);
+      }
+      if (intro && time < scene.intro) {
+        const p = time / scene.intro;
+        intro.draw(ctx, p, tiles, grid ? (time - grid.offset) / grid.period : p * 8);
+      } else {
+        if (intro) closeIntro();
+        if (scene.beat.caption) {
+          ctx.fillStyle = 'white';
+          ctx.shadowColor = 'rgba(0,0,0,0.94)';
+          ctx.shadowBlur = 7;
+          ctx.shadowOffsetY = 2;
+          ctx.font = 'bold 35px Gaegu';
+          ctx.textAlign = 'center';
+          ctx.fillText(scene.beat.caption, width / 2, height * 0.86, width * 0.85);
+        }
       }
       ctx.restore();
-      if (scene.beat.caption) {
-        ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = '#50392b';
-        ctx.font = `${portrait ? 33 : 32}px Gaegu`; ctx.textAlign = 'center';
-        ctx.fillText(scene.beat.caption, canvas.width / 2, canvas.height - margin / 2 - 15, canvas.width - margin * 2);
-        ctx.restore();
-      }
     };
-    // The outgoing scene is one 720p capture, including its caption. This
-    // lets us release its decoder immediately, even during a split or zoom.
+    // Center the handoff on its beat. Capture the old scene once so its
+    // decoder can be freed before the next shot starts moving.
+    const handoff = (scene: Scene) => scene.start - scene.transition / 2;
     const transition = (index: number, time: number) => {
       const scene = scenes[index];
-      const elapsed = time - scene.start;
-      if (elapsed >= scene.transition) { draw(scene, time); return; }
-      const p = elapsed / scene.transition;
-      const t = ease(p);
-      const direction = Math.floor((index - 1) / 3) % 2 ? -1 : 1;
-      const { width, height } = canvas;
-      if (scene.effect === 'whip') {
-        const shift = direction * Math.round(width * t);
-        ctx.drawImage(outgoing, -shift, 0);
+      const elapsed = time - handoff(scene);
+      if (scene.effect === 'cut' || elapsed >= scene.transition) draw(scene, time);
+      else transitionFrame(ctx, outgoing, () => draw(scene, time), elapsed / scene.transition, scene.effect, index % 2 ? 1 : -1);
+      const fade = Math.min(1.1, total * 0.03, (total - scene.start) * 0.48);
+      if (index === scenes.length - 1 && time > total - fade) {
         ctx.save();
-        ctx.translate(direction * width - shift, 0);
-        draw(scene, time);
+        ctx.fillStyle = '#000';
+        ctx.globalAlpha = 1 - (total - time) / fade;
+        ctx.fillRect(0, 0, width, height);
         ctx.restore();
-      } else if (scene.effect === 'split') {
-        draw(scene, time);
-        for (let row = 0; row < 3; row++) {
-          const shift = Math.round(width * ease((p - row * 0.075) / 0.85));
-          const y = Math.floor(row * height / 3), h = Math.floor((row + 1) * height / 3) - y;
-          ctx.drawImage(outgoing, 0, y, width, h, (row === 1 ? -direction : direction) * shift, y, width, h);
-        }
-      } else {
-        const grow = 0.18 * t;
-        ctx.drawImage(outgoing, -width * grow / 2, -height * grow / 2, width * (1 + grow), height * (1 + grow));
-        draw(scene, time, ease((p - 0.2) / 0.6), 1 + 0.12 * (1 - t));
       }
     };
     draw(scenes[0], 0);
@@ -257,8 +262,9 @@ export async function renderBrowserFilm(options: {
     recorder.start(250);
     const audioStart = context.currentTime;
     musicGain.gain.setValueAtTime(0, audioStart);
-    musicGain.gain.linearRampToValueAtTime(0.8, audioStart + 0.5);
-    musicGain.gain.setValueAtTime(0.8, audioStart + Math.max(0.5, total - 1));
+    const level = options.allowClipAudio === false ? 0.94 : 0.74;
+    musicGain.gain.linearRampToValueAtTime(level, audioStart + Math.min(0.02, total * 0.1));
+    musicGain.gain.setValueAtTime(level, audioStart + Math.max(total / 2, total - (markers ? 0.15 : 0.85)));
     musicGain.gain.linearRampToValueAtTime(0, audioStart + total);
     source.start(audioStart);
     await new Promise<void>((resolve, reject) => {
@@ -275,7 +281,7 @@ export async function renderBrowserFilm(options: {
           const currentFrame = Math.floor(time * FPS);
           if (currentFrame === lastFrame) { frame = requestAnimationFrame(tick); return; }
           lastFrame = currentFrame;
-          if (active < 0 || time >= scenes[active].end) {
+          if (active < 0 || (active + 1 < scenes.length && time >= handoff(scenes[active + 1]))) {
             const index = active + 1;
             if (time >= scenes[index].end) throw new Error('This browser could not keep up with the export. Try fewer photos or a longer recap.');
             const media = scenes[index].media;
@@ -319,29 +325,9 @@ export async function renderBrowserFilm(options: {
     if (recorder && recorder.state !== 'inactive') recorder.stop();
     try { source?.stop(); } catch { /* Loading can fail before the audio starts. */ }
     stream?.getTracks().forEach(track => track.stop());
+    closeIntro();
     releases.forEach(release => release());
     canvas.width = canvas.height = outgoing.width = outgoing.height = 0;
     await context.close();
   }
-}
-
-function findTempo(buffer: AudioBuffer): number | null {
-  const samples = buffer.getChannelData(0);
-  const hop = Math.round(buffer.sampleRate / 80);
-  const count = Math.min(Math.floor(samples.length / hop), 80 * 90);
-  const envelope = new Float32Array(count);
-  let previous = 0;
-  for (let i = 0; i < count; i++) {
-    let energy = 0;
-    for (let j = 0; j < hop; j += 4) energy += samples[i * hop + j] ** 2;
-    envelope[i] = Math.max(0, energy - previous * 0.85); previous = energy;
-  }
-  let best = 0, bestLag = 0;
-  for (let lag = 33; lag <= 74; lag++) {
-    let cross = 0, a = 0, b = 0;
-    for (let i = lag; i < count; i++) { cross += envelope[i] * envelope[i - lag]; a += envelope[i] ** 2; b += envelope[i - lag] ** 2; }
-    const score = cross / Math.sqrt(a * b || 1);
-    if (score > best) { best = score; bestLag = lag; }
-  }
-  return best > 0.22 ? 80 * 60 / bestLag : null;
 }

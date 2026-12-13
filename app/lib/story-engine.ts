@@ -86,8 +86,12 @@ const phoneScreens = new Set(['640x1136', '750x1334', '828x1792', '1125x2436', '
   '1080x2340', '1080x2400', '1440x3120', '1440x3200']);
 export function likelyScreenCapture(asset: LocalAssetManifest) {
   if (/screen[ _-]?(shot|record|capture|grab|cap\b)|snipping[ _-]?tool/i.test(asset.name)) return true;
-  if (asset.camera) return false;
   const short = Math.min(asset.width, asset.height), long = Math.max(asset.width, asset.height);
+  // A phone-shaped PNG can keep an IMG name and device model even
+  // after the picker converts it to a small JPEG rendition.
+  if (asset.kind === 'image' && /\.png$/i.test(asset.name) && short >= 128 &&
+    long / short >= 2.14 && long / short <= 2.24) return true;
+  if (asset.camera) return false;
   if (phoneScreens.has(`${short}x${long}`)) return true;
   if (asset.kind !== 'image') return false;
   // Google may serve a resized JPEG while retaining the original filename.
@@ -133,10 +137,10 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number)
   const picked = unique.filter(asset => asset.manual);
   const remaining = unique.filter(asset => !asset.manual);
   const months = new Map<string, number>(), days = new Map<string, number>(), categories = new Map<string, number>();
-  const count = (asset: LocalAssetManifest) => {
-    for (const [map, key] of [[months, asset.captureTime.slice(0, 7)], [days, asset.captureTime.slice(0, 10)], [categories, asset.visual?.label ?? '']] as const) map.set(key, (map.get(key) ?? 0) + 1);
+  const count = (asset: LocalAssetManifest, delta = 1) => {
+    for (const [map, key] of [[months, asset.captureTime.slice(0, 7)], [days, asset.captureTime.slice(0, 10)], [categories, asset.visual?.label ?? '']] as const) map.set(key, (map.get(key) ?? 0) + delta);
   };
-  picked.forEach(count);
+  for (const asset of picked) count(asset);
   while (picked.length < limit && remaining.length) {
     const score = (asset: LocalAssetManifest) => {
       const month = asset.captureTime.slice(0, 7), day = asset.captureTime.slice(0, 10);
@@ -152,6 +156,32 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number)
     }
     picked.push(...remaining.splice(best, 1));
     count(picked[picked.length - 1]);
+  }
+  // Break close ties in favor of a landscape strip. Only swap comparable
+  // stills in the same month, preserving clips, manual picks and coverage.
+  const wide = (asset: LocalAssetManifest) => asset.kind === 'image' && asset.width > asset.height;
+  let needed = Math.min(4, Math.floor(limit / 6)) - picked.filter(wide).length;
+  for (const photo of remaining) {
+    if (needed <= 0) break;
+    if (!wide(photo) || photo.height <= 0 || photo.width < photo.height * 1.25) continue;
+    const month = photo.captureTime.slice(0, 7), day = photo.captureTime.slice(0, 10);
+    const label = photo.visual!.label;
+    let replace = -1;
+    for (let i = 0; i < picked.length; i++) {
+      const item = picked[i];
+      if (item.manual || item.kind !== 'image' || wide(item) || !item.captureTime.startsWith(month)) continue;
+      if (priority(item) > priority(photo) + 4) continue;
+      const oldDay = item.captureTime.slice(0, 10), oldLabel = item.visual!.label;
+      if (day !== oldDay && days.get(day) && days.get(oldDay) === 1) continue;
+      if (label !== oldLabel && categories.get(label) && categories.get(oldLabel) === 1) continue;
+      if (replace < 0 || priority(item) < priority(picked[replace])) replace = i;
+    }
+    if (replace >= 0) {
+      count(picked[replace], -1);
+      picked[replace] = photo;
+      count(photo);
+      needed--;
+    }
   }
   return picked.sort((a, b) => a.captureTime.localeCompare(b.captureTime));
 }

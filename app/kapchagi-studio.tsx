@@ -5,7 +5,7 @@ import { X, Plus, Play, Pause, Check, ChevronDown, ImagePlus, FolderOpen, Loader
 import { checkpointDue, runRecapWork } from './lib/recap-work';
 import { useVisibleMedia } from './use-visible-media';
 import { YearHero } from './year-hero';
-import { createStoryProject, SELECTION_VERSION } from './lib/story-engine';
+import { createStoryProject, likelyScreenCapture, SELECTION_VERSION } from './lib/story-engine';
 import { loadLatestLocalProject, saveLocalProject } from './lib/local-project-store';
 import { isSupported, readMediaDescriptor } from './lib/browser-import';
 import { googleJson, pickGooglePhotos, resumeGoogleImport } from './lib/google-photos-client';
@@ -15,7 +15,8 @@ import { analyzeVisuals, refreshSavedVisuals } from './lib/visual-analysis';
 import { emptyImportReport, newestCapture, importCountText, type ImportReport } from './lib/import-report';
 import { importJob } from './lib/google-import-store';
 import { cueClip, openAssetMedia, editorPreview, saveMedia, makeThumbnail, restoreThumbnails, storedMedia } from './lib/media-store';
-import { filmTimeline, fitWholeClip } from './lib/film-timeline';
+import { embeddedGrid, type BeatGrid } from './lib/beat-grid';
+import { planRecap } from './lib/recap-plan';
 import { VISUAL_VERSION } from './lib/visual-model';
 import { renderBrowserFilm, type BrowserFilm } from './lib/browser-render';
 import type { LocalAssetManifest, OutputRatio, StoryBeat, StoryProject } from './lib/types';
@@ -24,6 +25,10 @@ type UserSummary = { displayName: string; email: string } | null;
 type DialogName = 'photos' | 'about' | 'edit' | 'review' | null;
 const DEFAULT_SONG = { name: 'Piano', url: '/audio/piano.mp3', builtin: true };
 
+
+function importIsCurrent(job?: { expiresAt: string } | null) {
+  return !!job && Date.parse(job.expiresAt) > Date.now();
+}
 
 export function KapchagiStudio({ user }: { user: UserSummary }) {
   const [project, setProject] = useState<StoryProject | null>(null);
@@ -37,8 +42,11 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [seconds, setSeconds] = useState(60);
-  const [ratio, setRatio] = useState<OutputRatio>('landscape');
-  const [song, setSong] = useState(DEFAULT_SONG);
+  const [ratio, setRatio] = useState<OutputRatio>('portrait');
+  const [song, setSong] = useState<typeof DEFAULT_SONG & { grid?: BeatGrid }>(DEFAULT_SONG);
+  const [skipScreens, setSkipScreens] = useState(false);
+  const [allowClipAudio, setAllowClipAudio] = useState(true);
+  const [songLength, setSongLength] = useState(Infinity);
   const [songPlaying, setSongPlaying] = useState(false);
   const [film, setFilm] = useState<BrowserFilm | null>(null);
   const [pendingImport, setPendingImport] = useState(false);
@@ -54,13 +62,21 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   const activeBeat = project?.beats[activeIndex];
   const byId = useMemo(() => new Map(assets.map(asset => [asset.id, asset])), [assets]);
   const activeAsset = activeBeat && byId.get(activeBeat.assetId);
-  const clips = useMemo(() => project?.beats.map(beat => byId.get(beat.assetId)?.kind === 'video') ?? [], [project?.beats, byId]);
-  const clipCount = clips.filter(Boolean).length;
-  const crop = ratio === 'portrait' ? activeBeat?.cropPortrait.x : activeBeat?.cropLandscape.x;
-  const timeline = useMemo(() => clips.length ? filmTimeline(clips.length, Math.min(seconds, clips.length * 4), 0, clips) : [], [clips, seconds]);
-  const scene = activeAsset?.kind === 'video' ? timeline[activeIndex] : undefined;
+  const screens = useMemo(() => new Set(project?.beats.filter(beat => {
+    const asset = byId.get(beat.assetId);
+    return asset && likelyScreenCapture(asset);
+  }).map(beat => beat.assetId)), [project?.beats, byId]);
+  const exportBeats = useMemo(() => (project?.beats ?? []).filter(beat => !skipScreens || !screens.has(beat.assetId)), [project?.beats, screens, skipScreens]);
+  const clipCount = exportBeats.filter(beat => byId.get(beat.assetId)?.kind === 'video').length;
+  const timeline = useMemo(() => {
+    if (!exportBeats.length || exportBeats.some(beat => !byId.has(beat.assetId))) return [];
+    const shots = exportBeats.map(beat => ({ beat, asset: byId.get(beat.assetId)! }));
+    return planRecap(shots, ratio === 'portrait', Math.min(seconds, shots.length * 4, songLength), song.grid);
+  }, [exportBeats, byId, ratio, seconds, song.grid, songLength]);
+  const scene = activeAsset?.kind === 'video' ? timeline.find(s => s.indices.some(i => exportBeats[i] === activeBeat)) : undefined;
+  const background = activeAsset?.previewIsImage && activeAsset.previewUrl ? { backgroundImage: `url("${activeAsset.previewUrl}")` } : undefined;
   const clipPreview = scene && activeAsset && activeBeat && !busy && activeAsset.previewUrl
-    ? <ClipPreview key={activeAsset.id} asset={activeAsset} crop={crop} portrait={ratio === 'portrait'} hold={scene.end - scene.start} trimStartMs={activeBeat.trimStartMs}/>
+    ? <ClipPreview key={activeAsset.id} asset={activeAsset} hold={scene.end - scene.start} trimStartMs={activeBeat.trimStartMs}/>
     : null;
   const sample = useMemo(() => assets.length > 0 && assets.every(asset => asset.source === 'demo'), [assets]);
   const working = !!busy;
@@ -70,7 +86,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
 
   useEffect(() => {
     folderInput.current?.setAttribute('webkitdirectory', '');
-    void importJob('read').then(job => setPendingImport(!!job && Date.parse(job.expiresAt) > Date.now())).catch(() => undefined);
+    void importJob('read').then(job => setPendingImport(importIsCurrent(job))).catch(() => undefined);
     const urls = objectUrls.current;
     return () => { aborter.current?.abort(); urls.forEach(url => URL.revokeObjectURL(url)); };
   }, []);
@@ -259,7 +275,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       setProject(revised); setAssets(restored); setSelected(0); invalidate();
       const missing = restored.filter(asset => !asset.previewUrl).length;
       const job = await importJob('read');
-      setPendingImport(!!job && Date.parse(job.expiresAt) > Date.now());
+      setPendingImport(importIsCurrent(job));
       if (missing) setNotice(`Your edit is restored. ${missing} older imports need their originals selected once more.`);
       else if (saved.project.selectionVersion !== SELECTION_VERSION) {
         setNotice(restored.some(asset => asset.visual?.version !== VISUAL_VERSION || asset.visual.provisional)
@@ -316,7 +332,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     catch(error) {
       if (popup && !popup.closed) popup.close();
       const job = await importJob('read').catch(() => undefined);
-      setPendingImport(!!job && Date.parse(job.expiresAt) > Date.now());
+      setPendingImport(importIsCurrent(job));
       setNotice(controller.signal.aborted ? 'Paused. Downloaded photos are saved; resume the import when you’re ready.' : error instanceof Error ? error.message : 'Google Photos could not finish. Please retry.');
     } finally { setBusy(''); setPickerUrl(''); aborter.current = null; }
   }
@@ -341,7 +357,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     audio.current?.pause(); invalidate(); setBusy('Creating your recap'); setProgress(0); setNotice('');
     const controller = new AbortController(); aborter.current = controller;
     try {
-      const result = await runRecapWork(() => renderBrowserFilm({ beats: project.beats, assets, ratio, seconds, musicUrl: song.url, signal: controller.signal, onProgress: setProgress }));
+      const result = await runRecapWork(() => renderBrowserFilm({ beats: exportBeats, assets, ratio, seconds, musicUrl: song.url, allowClipAudio, signal: controller.signal, onProgress: setProgress }));
       remember(result.url); setFilm(result);
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) setNotice(error instanceof Error ? error.message : 'The export stopped. Please try again.');
@@ -351,7 +367,10 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     if (!file) return;
     if (file.size > 40 * 1024 * 1024) { setNotice('Choose a song smaller than 40 MB.'); return; }
     audio.current?.pause(); setSongPlaying(false); invalidate();
-    setSong({ name: file.name.replace(/\.[^.]+$/, ''), url: remember(URL.createObjectURL(file)), builtin: false });
+    const grid = embeddedGrid(await file.slice(0, 65536).arrayBuffer().catch(() => new ArrayBuffer(0)));
+    if (!song.builtin) { URL.revokeObjectURL(song.url); objectUrls.current.delete(song.url); }
+    setAllowClipAudio(false);
+    setSong({ grid, name: file.name.replace(/\.[^.]+$/, ''), url: remember(URL.createObjectURL(file)), builtin: false });
   }
   const latest = useMemo(() => newestCapture(assets.map(asset => asset.captureTime)), [assets]);
   const report = project?.importReport;
@@ -392,28 +411,28 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
               {/* Captions are rendered into the movie; user video speech has no transcript. */}
               {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
               {film ? <video className="finished-film" src={film.url} controls playsInline aria-label="Your recap"/>
-                : clipPreview && !dialog ? <div className="preview-edit">{clipPreview}{activeBeat?.caption && <span className="photo-caption">{activeBeat.caption}</span>}</div>
-                : activeAsset?.previewUrl ? <button className="preview-edit" disabled={!!busy} onClick={() => setDialog('edit')} aria-label="Edit selected photo"><Media key={activeAsset.id} asset={activeAsset} thumbnailOnly={!!busy || !!dialog} crop={crop}/>{activeBeat?.caption && <span className="photo-caption">{activeBeat.caption}</span>}</button> : <div className="preview-empty"><ImagePlus size={34}/><p>{project.beats.length ? 'Add your original files to preview.' : 'Choose your favorite moments.'}</p><button className="underlined" disabled={!!busy} onClick={() => setDialog(assets.length ? 'review' : 'photos')}>{assets.length ? 'Review photos' : 'Choose photos'}</button></div>}
+                : clipPreview && !dialog ? <div className="preview-edit" style={background}>{clipPreview}{activeBeat?.caption && <span className="photo-caption">{activeBeat.caption}</span>}</div>
+                : activeAsset?.previewUrl ? <button className="preview-edit" style={background} disabled={!!busy} onClick={() => setDialog('edit')} aria-label="Edit selected photo"><Media key={activeAsset.id} asset={activeAsset} thumbnailOnly={!!busy || !!dialog}/>{activeBeat?.caption && <span className="photo-caption">{activeBeat.caption}</span>}</button> : <div className="preview-empty"><ImagePlus size={34}/><p>{project.beats.length ? 'Add your original files to preview.' : 'Choose your favorite moments.'}</p><button className="underlined" disabled={!!busy} onClick={() => setDialog(assets.length ? 'review' : 'photos')}>{assets.length ? 'Review photos' : 'Choose photos'}</button></div>}
             </div>
             <div className="preview-meta">
               {film ? <span>Your recap</span> : activeAsset?.kind === 'video'
                 ? <button className="underlined" disabled={!!busy} onClick={() => setDialog('edit')}>Edit clip</button>
                 : <span>{sample ? 'Sample photos' : 'Tap a photo to edit'}</span>}
-              <span>{film ? `${Math.round(film.duration)} sec` : `${project.beats.length} highlights${clipCount ? ` · ${clipCount} ${clipCount === 1 ? 'clip' : 'clips'}` : ''}`}</span>
+              <span>{film ? `${Math.round(film.duration)} sec` : `${exportBeats.length} highlights${clipCount ? ` · ${clipCount} ${clipCount === 1 ? 'clip' : 'clips'}` : ''}`}</span>
             </div>
             <div className="photo-strip" aria-label="Selected photos and clips">{project.beats.map((beat, index) =>
-              <button key={beat.id} title={byId.get(beat.assetId)?.manual ? 'Your pick' : byId.get(beat.assetId)?.visual?.label} aria-label={`Select ${clips[index] ? 'clip' : 'photo'} ${index + 1}`} aria-pressed={activeIndex === index} disabled={!!busy} onClick={() => { setSelected(index); invalidate(); }}>
+              <button key={beat.id} title={byId.get(beat.assetId)?.manual ? 'Your pick' : byId.get(beat.assetId)?.visual?.label} aria-label={`Select ${byId.get(beat.assetId)?.kind === 'video' ? 'clip' : 'photo'} ${index + 1}`} aria-pressed={activeIndex === index} style={skipScreens && screens.has(beat.assetId) ? { opacity: 0.4 } : undefined} disabled={!!busy} onClick={() => { setSelected(index); invalidate(); }}>
                 <Media asset={byId.get(beat.assetId)} compact/><span>{index + 1}</span>
               </button>)}
               <button className="add-photo" aria-label="Add photos to scrapbook" disabled={!!busy} onClick={() => setDialog('photos')}><Plus size={22}/></button>
             </div>
           </div>
           <aside className="recap-options" aria-label="Recap options">
-            <div className="option-block"><div className="option-label"><h2>Photos</h2><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add</button></div><p className="date-range">Jan 1, 2026 — latest photo</p>{latest && <p className="range-coverage">Imported through {shortDate(latest)}</p>}{report?.latestSelected && <p className="range-coverage">Selection through {shortDate(report.latestSelected)}</p>}<details className="photo-details"><summary>Photo filters <ChevronDown size={15}/></summary><p>Google photos without camera tags get a visual check. Known screenshots are skipped. AI looks for friends, celebrations, activities, and places across the date range. Documents and routine shots are left out. You can change any choice.</p></details>{report && <><p className="range-coverage">Latest import · {importCountText(report)}</p>{stillCount > 0 && <p className="range-coverage">{stillCount} videos only have a still frame. Auto-picks skip them. Add the original clips from your device to play them.</p>}<details className="photo-details import-details"><summary>Import details <ChevronDown size={15}/></summary><ul><li>{report.skipped.screenshot} screenshots / screen recordings</li><li>{report.skipped.camera} without camera metadata</li><li>{report.skipped.date} outside 2026 / invalid dates</li><li>{report.skipped.unsupported} unsupported or still processing</li></ul>{report.failed.length > 0 && <><p>Failed files were not analyzed or counted as highlights.</p><ul className="failed-files">{report.failed.map(item => <li key={item.id}>{item.name}: {item.reason}</li>)}</ul></>}{!report.complete && <p>Import is incomplete. Resume it to include the remaining photos.</p>}</details></>}{!busy && !pendingImport && report?.source === 'google-photos' && !!(report.failed.length || report.pending) && <p className="range-coverage">Google’s selection expired. Use Add to select missing photos again. Your saved photos stay here.</p>}<div className="photo-review-actions">{pendingImport && <button className="underlined" disabled={!!busy} onClick={() => void runGoogleImport()}>{report?.failed.length ? `Retry ${report.failed.length} downloads` : 'Resume import'}</button>}<button className="underlined" disabled={!!busy} onClick={() => { setReviewPage(0); setDialog('review'); }}>Review photos</button>{unfinished && <button className="underlined" disabled={!!busy} onClick={() => void retryHighlights()}>Find highlights</button>}</div></div>
-            <div className="option-block"><div className="option-label"><h2>Music</h2><button className="underlined" disabled={!!busy} onClick={() => musicInput.current?.click()}>Change</button></div><div className="song-row"><button className="song-play icon-button" aria-label={songPlaying ? 'Pause music' : 'Play music'} onClick={async () => { if (songPlaying) audio.current?.pause(); else try { await audio.current?.play(); } catch { setNotice('This song cannot be played in your browser. Choose an MP3 or WAV file.'); } }} disabled={!!busy}>{songPlaying ? <Pause size={17}/> : <Play size={17}/>}</button><div><span title={song.name}>{song.name}</span><small>{song.builtin ? 'Included instrumental' : 'Your song'}</small></div></div>{!song.builtin && <button className="reset-song" disabled={!!busy} onClick={() => { audio.current?.pause(); setSong(DEFAULT_SONG); invalidate(); }}>Use included music</button>}</div>
+            <div className="option-block"><div className="option-label"><h2>Photos</h2><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add</button></div><p className="date-range">Jan 1, 2026 — latest photo</p>{latest && <p className="range-coverage">Imported through {shortDate(latest)}</p>}{report?.latestSelected && <p className="range-coverage">Selection through {shortDate(report.latestSelected)}</p>}<details className="photo-details"><summary>Photo filters <ChevronDown size={15}/></summary><p>Google photos without camera tags get a visual check. Known screenshots are skipped. AI looks for friends, celebrations, activities, and places across the date range. Documents and routine shots are left out. You can change any choice.</p></details>{report && <><p className="range-coverage">Latest import · {importCountText(report)}</p>{stillCount > 0 && <p className="range-coverage">{stillCount} videos only have a still frame. Auto-picks skip them. Add the original clips from your device to play them.</p>}<details className="photo-details import-details"><summary>Import details <ChevronDown size={15}/></summary><ul><li>{report.skipped.screenshot} screenshots / screen recordings</li><li>{report.skipped.camera} without camera metadata</li><li>{report.skipped.date} outside 2026 / invalid dates</li><li>{report.skipped.unsupported} unsupported or still processing</li></ul>{report.failed.length > 0 && <><p>Failed files were not analyzed or counted as highlights.</p><ul className="failed-files">{report.failed.map(item => <li key={item.id}>{item.name}: {item.reason}</li>)}</ul></>}{!report.complete && <p>Import is incomplete. Resume it to include the remaining photos.</p>}</details></>}{!busy && !pendingImport && report?.source === 'google-photos' && !!(report.failed.length || report.pending) && <p className="range-coverage">Google’s selection expired. Use Add to select missing photos again. Your saved photos stay here.</p>}{screens.size > 0 && <label className="checkbox"><input type="checkbox" checked={skipScreens} disabled={!!busy} onChange={event => { setSkipScreens(event.target.checked); invalidate(); }}/>Skip {screens.size} likely {screens.size === 1 ? 'screenshot' : 'screenshots'} in this video</label>}<div className="photo-review-actions">{pendingImport && <button className="underlined" disabled={!!busy} onClick={() => void runGoogleImport()}>{report?.failed.length ? `Retry ${report.failed.length} downloads` : 'Resume import'}</button>}<button className="underlined" disabled={!!busy} onClick={() => { setReviewPage(0); setDialog('review'); }}>Review photos</button>{unfinished && <button className="underlined" disabled={!!busy} onClick={() => void retryHighlights()}>Find highlights</button>}</div></div>
+            <div className="option-block"><div className="option-label"><h2>Music</h2><button className="underlined" disabled={!!busy} onClick={() => musicInput.current?.click()}>Change</button></div><div className="song-row"><button className="song-play icon-button" aria-label={songPlaying ? 'Pause music' : 'Play music'} onClick={async () => { if (songPlaying) audio.current?.pause(); else try { await audio.current?.play(); } catch { setNotice('This song cannot be played in your browser. Choose an MP3 or WAV file.'); } }} disabled={!!busy}>{songPlaying ? <Pause size={17}/> : <Play size={17}/>}</button><div><span title={song.name}>{song.name}</span><small>{song.builtin ? 'Included instrumental' : song.grid ? `${Math.round(60 / song.grid.period)} BPM · beat synced` : 'Your song'}</small></div></div>{!song.builtin && <button className="reset-song" disabled={!!busy} onClick={() => { audio.current?.pause(); URL.revokeObjectURL(song.url); objectUrls.current.delete(song.url); setSong(DEFAULT_SONG); setAllowClipAudio(true); invalidate(); }}>Use included music</button>}{clipCount > 0 && <label className="checkbox"><input type="checkbox" checked={allowClipAudio} disabled={!!busy} onChange={e => { setAllowClipAudio(e.target.checked); invalidate(); }}/>Include sound from unmuted clips</label>}</div>
             <div className="option-block"><div className="option-label"><h2>Length</h2><span className="secondary">up to</span></div><div className="choice-group" aria-label="Recap length">{[30,60,90].map(value => <button key={value} aria-pressed={seconds === value} disabled={!!busy} onClick={() => { setSeconds(value); setProject(makeProject(assets, value)); setSelected(0); invalidate(); }}>{value} sec</button>)}</div></div>
             <div className="option-block"><h2>Format</h2><div className="choice-group" aria-label="Video format"><button aria-pressed={ratio === 'landscape'} disabled={!!busy} onClick={() => { setRatio('landscape'); invalidate(); }}><span className="ratio-icon wide"/>Wide</button><button aria-pressed={ratio === 'portrait'} disabled={!!busy} onClick={() => { setRatio('portrait'); invalidate(); }}><span className="ratio-icon tall"/>Tall</button></div></div>
-            <div className="create-actions">{film ? <><a className="button primary" href={film.url} download={`Kapchagi-2026.${film.extension}`}>Save video</a><button className="underlined" onClick={invalidate}>Keep editing</button></> : <button className="button primary" disabled={!!busy || !project.beats.length} onClick={() => void createFilm()}>{busy === 'Creating your recap' ? <><LoaderCircle className="spin" size={18}/>Creating… {progress}%</> : 'Create recap'}</button>}<p>{busy === 'Creating your recap' ? 'Keep this tab open while it exports.' : 'Your recap is created on this device.'}</p>{busy === 'Creating your recap' && <button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button>}</div>
+            <div className="create-actions">{film ? <><a className="button primary" href={film.url} download={`Kapchagi-2026.${film.extension}`}>Save video</a><button className="underlined" onClick={invalidate}>Keep editing</button></> : <button className="button primary" disabled={!!busy || !exportBeats.length} onClick={() => void createFilm()}>{busy === 'Creating your recap' ? <><LoaderCircle className="spin" size={18}/>Creating… {progress}%</> : 'Create recap'}</button>}<p>{busy === 'Creating your recap' ? 'Keep this tab open while it exports.' : 'Your recap is created on this device.'}</p>{busy === 'Creating your recap' && <button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button>}</div>
           </aside>
         </div>
       </section>}
@@ -426,20 +445,20 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       return <button key={asset.id} className="review-photo" aria-pressed={included} aria-label={`${included ? 'Remove' : 'Include'} ${asset.name}`} disabled={!!busy} onClick={() => togglePhoto(asset)}><Media asset={asset} compact/><span className="review-check">{included ? <Check size={18}/> : <Plus size={18}/>}</span><span className="review-date">{new Date(asset.captureTime).toLocaleDateString('en', { month: 'short', day: 'numeric' })}</span></button>;
     })}</div><div className="review-pagination"><button className="underlined" disabled={reviewPage === 0} onClick={() => setReviewPage(page => page - 1)}>Previous</button><span>{reviewPage + 1} / {Math.max(1, Math.ceil(assets.length / 36))}</span><button className="underlined" disabled={(reviewPage + 1) * 36 >= assets.length} onClick={() => setReviewPage(page => page + 1)}>Next</button></div><button className="button primary" onClick={() => setDialog(null)}>Done</button></Modal>}
     {dialog === 'about' && <Modal title="Kapchagi" onClose={() => setDialog(null)}><p>Kapchagi uses AI to pick out highlights from your photos and turn them into a yearbook-style video keepsake.</p><p>Choose the moments and music you love, make it your own, and look back on your year.</p></Modal>}
-    {dialog === 'edit' && activeBeat && activeAsset && <Modal title={activeAsset.kind === 'video' ? 'Edit clip' : 'Edit photo'} onClose={() => setDialog(null)}><div className="edit-photo">{clipPreview ?? <Media asset={activeAsset}/>}</div><label className="field-label" htmlFor="caption">Caption <span>optional</span></label><input id="caption" value={activeBeat.caption} maxLength={56} placeholder="Add a caption" onChange={event => editBeat({ caption: event.target.value })}/><label className="field-label" htmlFor="crop">Crop position</label><input id="crop" type="range" min="0" max="100" value={ratio === 'portrait' ? activeBeat.cropPortrait.x : activeBeat.cropLandscape.x} onChange={event => { const key = ratio === 'portrait' ? 'cropPortrait' : 'cropLandscape'; editBeat({ [key]: { ...activeBeat[key], x: Number(event.target.value) } }); }}/>{activeAsset.kind === 'video' && <label className="checkbox"><input type="checkbox" checked={activeBeat.originalAudio} onChange={event => editBeat({ originalAudio: event.target.checked })}/>Keep the clip’s sound</label>}<div className="edit-actions"><button className="underlined" onClick={() => { togglePhoto(activeAsset); setDialog(null); }}>Remove {activeAsset.kind === 'video' ? 'clip' : 'photo'}</button><button className="button primary" onClick={() => setDialog(null)}>Done <Check size={16}/></button></div></Modal>}
+    {dialog === 'edit' && activeBeat && activeAsset && <Modal title={activeAsset.kind === 'video' ? 'Edit clip' : 'Edit photo'} onClose={() => setDialog(null)}><div className="edit-photo">{clipPreview ?? <Media asset={activeAsset}/>}</div><label className="field-label" htmlFor="caption">Caption <span>optional</span></label><input id="caption" value={activeBeat.caption} maxLength={56} placeholder="Add a caption" onChange={event => editBeat({ caption: event.target.value })}/>{activeAsset.kind === 'video' && <label className="checkbox"><input type="checkbox" disabled={!allowClipAudio} checked={allowClipAudio && activeBeat.originalAudio} onChange={event => editBeat({ originalAudio: event.target.checked })}/>{allowClipAudio ? 'Keep the clip’s sound' : 'Clip sound is off in Music'}</label>}<div className="edit-actions"><button className="underlined" onClick={() => { togglePhoto(activeAsset); setDialog(null); }}>Remove {activeAsset.kind === 'video' ? 'clip' : 'photo'}</button><button className="button primary" onClick={() => setDialog(null)}>Done <Check size={16}/></button></div></Modal>}
     <input ref={fileInput} type="file" className="hidden-input" multiple accept="image/*,video/*,.heic,.heif" onChange={event => { void importFiles([...event.target.files || []]); event.target.value = ''; }}/>
     <input ref={folderInput} type="file" className="hidden-input" multiple accept="image/*,video/*,.heic,.heif" onChange={event => { void importFiles([...event.target.files || []]); event.target.value = ''; }}/>
     <input ref={musicInput} type="file" className="hidden-input" accept="audio/*" onChange={event => { void chooseMusic(event.target.files?.[0]); event.target.value = ''; }}/>
     {/* User-selected music has no speech transcript. */}
     {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-    <audio ref={audio} src={song.url} preload="metadata" onPlay={() => setSongPlaying(true)} onPause={() => setSongPlaying(false)} onEnded={() => setSongPlaying(false)}/>
+    <audio ref={audio} src={song.url} preload="metadata" onLoadedMetadata={e => setSongLength(e.currentTarget.duration > 0 ? e.currentTarget.duration : Infinity)} onPlay={() => setSongPlaying(true)} onPause={() => setSongPlaying(false)} onEnded={() => setSongPlaying(false)}/>
   </div>;
 }
 
 // Only the selected clip owns a video element. Its poster remains visible
 // while the browser opens the locally saved original and seeks to the cut.
-function ClipPreview({ asset, crop = 50, portrait, hold, trimStartMs }: {
-  asset: LocalAssetManifest; crop?: number; portrait: boolean; hold: number; trimStartMs: number;
+function ClipPreview({ asset, hold, trimStartMs }: {
+  asset: LocalAssetManifest; hold: number; trimStartMs: number;
 }) {
   const player = useRef<HTMLVideoElement>(null);
   const visible = useVisibleMedia(player);
@@ -495,10 +514,10 @@ function ClipPreview({ asset, crop = 50, portrait, hold, trimStartMs }: {
   }, [asset, hold, trimStartMs, failed, visible]);
   if (failed) return <span className="missing-photo">Clip unavailable. Add the original video again.</span>;
   return <video ref={player} poster={asset.previewIsImage ? asset.previewUrl : undefined} aria-label={`Clip preview, ${asset.name}`}
-    muted playsInline controls preload="auto" style={{ objectFit: fitWholeClip(asset.width, asset.height, portrait) ? 'contain' : undefined, objectPosition: `${crop}% 50%` }}/>;
+    muted playsInline controls preload="auto" style={{ objectFit: 'contain' }}/>;
 }
 
-function Media({ asset, compact = false, thumbnailOnly = false, crop = 50 }: { asset?: LocalAssetManifest; compact?: boolean; thumbnailOnly?: boolean; crop?: number }) {
+function Media({ asset, compact = false, thumbnailOnly = false }: { asset?: LocalAssetManifest; compact?: boolean; thumbnailOnly?: boolean }) {
   const [failedUrl, setFailedUrl] = useState<string>();
   const [preview, setPreview] = useState<{ key: string; url: string } | null>(null);
   const key = !compact && !thumbnailOnly ? asset?.mediaKey : undefined;
@@ -527,9 +546,9 @@ function Media({ asset, compact = false, thumbnailOnly = false, crop = 50 }: { a
   const full = key && preview?.key === key ? preview.url : undefined;
   const url = full && full !== failedUrl ? full : asset?.previewUrl;
   if (!url || !asset || url === failedUrl) return <span className="missing-photo"><ImagePlus size={24}/>{!compact && "Preview unavailable. Add the original again."}</span>;
-  if (asset.kind === 'video' && !asset.previewIsImage && url === asset.previewUrl) return <video src={url} muted playsInline preload="metadata" style={{ objectPosition: `${crop}% 50%` }} aria-label={asset.name}/>;
+  if (asset.kind === 'video' && !asset.previewIsImage && url === asset.previewUrl) return <video src={url} muted playsInline preload="metadata" aria-label={asset.name}/>;
   // eslint-disable-next-line @next/next/no-img-element
-  const image = <img key={url} onError={() => setFailedUrl(url)} src={url} alt={compact ? '' : asset.name} style={{ objectPosition: `${crop}% 50%` }} loading={compact ? 'lazy' : 'eager'}/>;
+  const image = <img key={url} onError={() => setFailedUrl(url)} src={url} alt={compact ? '' : asset.name} loading={compact ? 'lazy' : 'eager'}/>;
   return compact && asset.kind === 'video' ? <>{image}<Play className="clip-badge" aria-hidden="true" fill="currentColor" size={20}/></> : image;
 }
 function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
