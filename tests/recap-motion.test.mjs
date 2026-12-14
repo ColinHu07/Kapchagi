@@ -108,7 +108,7 @@ test('one-way movement accelerates on the music grid', t => {
 test('transitions cover both formats edge-to-edge without decoding the incoming scene twice', () => {
   for (const [width, height] of [[720, 1280], [1281, 719]]) {
     const outgoing = { width, height }, incoming = { width, height };
-    for (const effect of ['whip', 'split', 'zoom']) for (const dir of [1, -1]) {
+    for (const effect of ['whip', 'split', 'zoom', 'dissolve']) for (const dir of [1, -1]) {
       for (let frame = 0; frame <= 12; frame++) {
         const { ctx, draws, restored } = canvas(width, height);
         transitionFrame(ctx, outgoing, () => ctx.drawImage(incoming, 0, 0), frame / 12, effect, dir);
@@ -125,6 +125,9 @@ test('transitions cover both formats edge-to-edge without decoding the incoming 
           edge = Math.max(edge, x + w);
         }
         assert.ok(edge >= width);
+        if (effect === 'dissolve' && frame === 6) {
+          assert.deepEqual(draws.map(d => d.alpha), [1, 0.5]);
+        }
         if (effect === 'split') {
           for (const { args } of draws.filter(d => d.args.length === 8)) {
             assert.equal(args[0], args[4]);

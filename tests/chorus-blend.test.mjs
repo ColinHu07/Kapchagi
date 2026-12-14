@@ -12,23 +12,49 @@ test('a stereo blend keeps the verse and late chorus, avoids hard cuts and fades
   const rate = 8000;
   const channels = [1,-1].map(sign => {
     const src = new Float32Array(rate * 210).fill(0.15 * sign);
-    src.fill(0.8, rate*40, rate*174);
-    src.fill(-0.2 * sign, rate*174);
+    src.fill(0.8, rate*41, rate*171);
+    src.fill(-0.2 * sign, rate*171);
     return src;
   });
   const { buffer, grid, duration } = arrangeChorus(channels,rate,finalChorus);
-  assert.equal(duration,71.275);
-  assert.equal(grid.offset + grid.lift * grid.period,38.025);
+  assert.equal(duration,73.15);
+  assert.equal(grid.offset + grid.lift * grid.period,39.9);
   const wav = new DataView(buffer);
   assert.equal(wav.getUint32(40,true),rate*duration*4);
   const sample = (i,c=0) => wav.getInt16(44+4*i+2*c,true)/32767;
   assert.ok(sample(36*rate)>0.2);
-  assert.ok(sample(40*rate)<-0.09);
-  for(let i=37*rate;i<40*rate;i++){
+  assert.ok(sample(45*rate)<-0.09);
+  for(let i=36*rate;i<41*rate;i++){
     assert.ok(Math.abs(sample(i) - sample(i-1)) < 0.001);
     assert.equal(sample(i)+sample(i,1),0);
   }
   assert.ok(sample(69*rate)<-0.09);
   assert.equal(sample(rate*duration-1),0);
   assert.throws(()=>arrangeChorus(channels,rate,{...finalChorus,end:230}));
+});
+
+test('trim the quiet lead-in once across both channels and shift the beat grid with it', () => {
+  const rate = 8000;
+  const left = new Float32Array(rate*210), right = new Float32Array(left.length);
+  right.fill(0.1,2.36*rate,2.5*rate);
+  left.fill(0.2,2.4*rate,2.5*rate);
+  const { buffer, grid, duration } = arrangeChorus([left,right],rate,finalChorus);
+  const wav = new DataView(buffer);
+  const at = (ms,c) => wav.getInt16(44+4*ms*8+2*c,true);
+  assert.equal(at(15,1),0);
+  assert.ok(at(16,1)>0);
+  assert.equal(at(55,0),0);
+  assert.ok(at(56,0)>0);
+  assert.equal(grid.lift,80);
+  assert.ok(Math.abs(grid.offset+grid.lift*grid.period-37.556)<1e-6);
+  assert.equal(duration,70.806);
+});
+
+test('a mono instrumental is already fading in a bar before the vocal', () => {
+  const src = new Float32Array(8000*210);
+  src.fill(0.2,171*8000);
+  const { buffer } = arrangeChorus([src],8000,finalChorus);
+  const at = t => new DataView(buffer).getInt16(44+2*Math.round(t*8000),true);
+  assert.equal(at(36),0);
+  assert.ok(at(38)>0 && at(38)<at(40) && at(40)<at(48));
 });

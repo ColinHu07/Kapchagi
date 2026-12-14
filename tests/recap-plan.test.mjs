@@ -132,6 +132,8 @@ test('a marked chorus increases the cut rate across different collections and pr
     const plan=planRecap(shots,tall,71.275,song);
     const lift=plan.find(s=>Math.abs(s.start-38.025)<1e-6);
     assert.ok(lift);
+    assert.equal(lift.effect, 'dissolve');
+    assert.ok(lift.transition > 0 && lift.transition <= 1.5 * song.period);
     if (tall) assert.equal(lift.indices.length,5);
     assert.equal(plan.at(-1).start,68.025);
     assert.equal(plan.at(-1).end,71.275);

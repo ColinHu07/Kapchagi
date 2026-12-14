@@ -3,7 +3,7 @@ import type { LocalAssetManifest, StoryBeat } from './types';
 import { filmTimeline } from './film-timeline';
 
 type Shot = { beat: StoryBeat; asset: LocalAssetManifest };
-type Effect = 'whip' | 'split' | 'zoom' | 'cut';
+type Effect = 'whip' | 'split' | 'zoom' | 'dissolve' | 'cut';
 export type RecapScene = {
   indices: number[]; start: number; end: number; effect: Effect;
   transition: number; intro: number;
@@ -160,12 +160,17 @@ export function planRecap(shots: Shot[], tall: boolean, total: number, grid?: Be
     const barBeat = onset - (grid?.lift ?? 0);
     const span = Math.min(previous, end - start);
     let effect: Effect = 'cut';
-    if (i && span >= 0.38 && (accent || (i - change >= 3 && (indices.length > 1 || Math.abs(barBeat - Math.round(barBeat / 4) * 4) < 0.001)))) {
+    if (i && grid?.lift && Math.abs(barBeat) < 0.01) {
+      // Let the next scene appear gradually, reaching half opacity on the lift.
+      effect = 'dissolve';
+      change = i;
+    } else if (i && span >= 0.38 && (accent || (i - change >= 3 && (indices.length > 1 || Math.abs(barBeat - Math.round(barBeat / 4) * 4) < 0.001)))) {
       effect = indices.length > 1 ? 'split' : (['whip', 'zoom', 'split', 'whip', 'zoom'] as const)[effectIndex++ % 5];
       if (i === groups.length - 1) effect = 'zoom';
       change = i;
     }
-    const transition = effect === 'cut' ? 0 : Math.min(span * 0.40, (grid?.period ?? 0.5) * 0.55, 0.29);
+    const transition = effect === 'dissolve' ? Math.min(span * 0.8, (grid?.period ?? 0.5) * 1.5, 0.75)
+      : effect === 'cut' ? 0 : Math.min(span * 0.40, (grid?.period ?? 0.5) * 0.55, 0.29);
     const scene = { indices, start, end, effect, transition, intro: !i ? Math.min(intro, end * 0.94) : 0 };
     previous = end - start;
     start = end;

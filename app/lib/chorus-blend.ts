@@ -13,7 +13,7 @@ export interface ChorusCue {
 }
 
 export const finalChorus: ChorusCue = {
-  introEnd: 38.025, chorusStart: 175.4, end: 208.65,
+  introEnd: 39.9, chorusStart: 175.4, end: 208.65,
   bpm: 128, introDb: 3.5, chorusDb: -5.8, accents: [0, 16, 32, 48, 60, 64],
 };
 
@@ -29,6 +29,18 @@ function ease(t: number) {
   return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 }
 
+// Skip only a quiet lead-in. Keep a little air ahead of the first attack,
+// and use the earliest audible channel so a stereo pickup stays intact.
+function firstFrame(channels: Float32Array[], rate: number, introEnd: number) {
+  const limit = Math.floor(rate * Math.min(5, introEnd / 2));
+  for (let i = 0; i < limit; i++) {
+    if (channels.some(channel => Math.abs(channel[i]) >= 0.0001)) {
+      return Math.max(0, i - Math.round(rate * 0.016));
+    }
+  }
+  return 0;
+}
+
 // Render once to interleaved 16-bit PCM, so both the audio element and the
 // recorder hear the same splice. No second copy of the full decoded song.
 export function arrangeChorus(channels: Float32Array[], rate: number, cue: ChorusCue) {
@@ -40,10 +52,11 @@ export function arrangeChorus(channels: Float32Array[], rate: number, cue: Choru
       ![1,2].includes(count) || channels.some(c => c.length < Math.round(rate * end))) {
     throw new Error('The song does not match the chorus timing.');
   }
-  const lift = Math.floor(introEnd / period);
-  const grid: BeatGrid = { period, offset: introEnd - lift * period, lift,
+  const start = firstFrame(channels, rate, introEnd);
+  const join = Math.round(introEnd * rate) - start;
+  const lift = Math.floor(join / rate / period);
+  const grid: BeatGrid = { period, offset: join / rate - lift * period, lift,
     accents: [8, ...cue.accents.map(n => lift + n)] };
-  const join = Math.round(introEnd * rate);
   const skip = Math.round(chorusStart * rate) - join;
   const frames = Math.round(end * rate) - skip;
   const beat = period * rate;
@@ -64,21 +77,27 @@ export function arrangeChorus(channels: Float32Array[], rate: number, cue: Choru
   wav.setUint32(40, buffer.byteLength - 44, true);
 
   const verse = 10 ** (cue.introDb / 20), chorus = 10 ** (cue.chorusDb / 20);
+  const filter = 1 - Math.exp(-2 * Math.PI * 1300 / rate);
   channels.forEach((src, c) => {
     let low = 0;
     for (let i = 0; i < frames; i++) {
       const t = (i - join) / beat;
-      let x = t < 1.5 ? src[i] * verse * (1 - ease((t + 1) / 2.5)) : 0;
-      if (t > -2) {
-        const sample = src[i + skip];
-        // Ease in two beats of the instrumental, opening the filter just before
-        // the downbeat. Leave the vocal pickup and the piano decay intact.
-        let incoming = sample;
-        if (t < 0) {
-          low += (1 - Math.exp(-2 * Math.PI * 650 / rate)) * (sample - low);
-          incoming = (low + (sample - low) * ease((t + 0.65) / 0.65)) * ease(1 + t / 2);
+      let x = t < 0.5 ? src[start + i] * verse * (1 - ease((t + 2.1) / 2.6)) : 0;
+      if (t > -8) {
+        const j = i + skip;
+        let incoming = src[j];
+        // Bring in the sides of the backing track over two bars. Tuck the
+        // previous vocal and drums behind the piano, then restore the full
+        // stereo mix by the new vocal pickup. No tempo or pitch change.
+        if (t < 0.65) {
+          if (count === 2) {
+            const middle = (channels[0][j] + channels[1][j]) * 0.5;
+            incoming -= middle * 0.55 * (1 - ease((t + 1.4) / 2));
+          }
+          low += filter * (incoming - low);
+          incoming = (low + (incoming - low) * ease((t + 5.35) / 6)) * ease((t + 8) / 8.5);
         }
-        x += incoming * chorus * (0.75 + 0.25 * ease((t + 0.5) / 4.5));
+        x += incoming * chorus * (0.6 + 0.4 * ease(t / 16));
       }
       x *= ease((frames - 1 - i) / (3 * beat));
       if (Math.abs(x) > 0.9) x = Math.sign(x) * (0.9 + 0.08 * Math.tanh((Math.abs(x) - 0.9) / 0.08));

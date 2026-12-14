@@ -70,14 +70,18 @@ export function drawStack(ctx: Context, images: ImageBitmap[], progress: number,
 // incoming scene once and reuses that snapshot for the moving layers.
 export function transitionFrame(
   ctx: Context, outgoing: HTMLCanvasElement, paint: () => void,
-  p: number, effect: 'whip' | 'split' | 'zoom', direction: number,
+  p: number, effect: 'whip' | 'split' | 'zoom' | 'dissolve', direction: number,
 ) {
   if (p <= 0) { ctx.drawImage(outgoing, 0, 0); return; }
   if (p >= 1) { paint(); return; }
   const { width, height } = ctx.canvas;
   const sign = direction < 0 ? -1 : 1;
   ctx.save();
-  if (effect === 'whip') {
+  if (effect === 'dissolve') {
+    paint();
+    ctx.globalAlpha *= 1 - smooth(p);
+    ctx.drawImage(outgoing, 0, 0);
+  } else if (effect === 'whip') {
     // Two speeds give a parallax swipe. Match the leading edge to a pixel
     // boundary so the seam never reveals the previous animation frame.
     const slide = smooth(p);
