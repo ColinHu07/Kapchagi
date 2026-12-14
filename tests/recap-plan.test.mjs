@@ -21,6 +21,8 @@ test('a bounded user text cue sheet is optional and cannot supply unsafe timing'
     return bytes.buffer;
   }
   assert.deepEqual(embeddedGrid(tag('128,0.09,8,40,56,88,116,120')),grid);
+  assert.deepEqual(embeddedGrid(tag('128,0.09,8,40,56,88,116,120;lift=40')), {...grid,lift:40});
+  assert.equal(embeddedGrid(tag('128,0.09,8,40;lift=33')),undefined);
   for(const bad of ['0,0', 'Infinity,0', '128,10', '120,0,3.2', '245,0', '128,0,99999']) assert.equal(embeddedGrid(tag(bad)), undefined);
   assert.equal(embeddedGrid(tag('128,0.09').slice(0,-3)), undefined);
 });
@@ -116,4 +118,25 @@ test('a marked short edit finishes on the full outro without changing the 60s se
   assert.equal(recapDuration(30,63.97,72,track),30);
   assert.equal(recapDuration(60,217,72,track),60);
   assert.equal(recapDuration(60,57,72,track),57);
+});
+
+test('a marked chorus increases the cut rate across different collections and preserves its ending', () => {
+  const song = {period:60/128,offset:0.05625,lift:81,accents:[8,81,97,113,129,141,145]};
+  assert.equal(recapDuration(60,71.275,72,song),71.275);
+  assert.equal(recapDuration(60,71.275,72,song,false),60);
+  assert.equal(recapDuration(30,71.275,72,song),30);
+  for (const n of [42,72,92]) for (const tall of [false,true]) {
+    const shots=makeShots(n);
+    for (const s of shots) s.asset.width = 900;
+    for (const i of [5,12,23,28,35]) Object.assign(shots[i].asset,{width:1600,kind:'image'});
+    const plan=planRecap(shots,tall,71.275,song);
+    const lift=plan.find(s=>Math.abs(s.start-38.025)<1e-6);
+    assert.ok(lift);
+    if (tall) assert.equal(lift.indices.length,5);
+    assert.equal(plan.at(-1).start,68.025);
+    assert.equal(plan.at(-1).end,71.275);
+    const before=plan.indexOf(lift);
+    assert.ok(before/38.025 < (plan.length-before)/33.25);
+    assert.deepEqual(plan.flatMap(s=>s.indices).sort((a,b)=>a-b),shots.map((_,i)=>i));
+  }
 });

@@ -1,5 +1,5 @@
 import type { LocalAssetManifest, OutputRatio, StoryBeat } from './types';
-import { detectGrid, embeddedGrid } from './beat-grid';
+import { detectGrid, embeddedGrid, type BeatGrid } from './beat-grid';
 import { createRecapIntro } from './recap-intro';
 import { ambience, drawStack, transitionFrame } from './recap-motion';
 import { gradePhoto } from './recap-color';
@@ -53,6 +53,7 @@ export async function renderBrowserFilm(options: {
   ratio: OutputRatio;
   seconds: number;
   musicUrl: string;
+  musicGrid?: BeatGrid;
   allowClipAudio?: boolean;
   finishSong?: boolean;
   signal: AbortSignal;
@@ -108,7 +109,7 @@ export async function renderBrowserFilm(options: {
     if (!response.ok) throw new Error('Your song could not be opened. Choose it again.');
     const data = await response.arrayBuffer();
     // decodeAudioData can detach the buffer. Read markers first.
-    const markers = embeddedGrid(data);
+    const markers = options.musicGrid ?? embeddedGrid(data);
     const music = await context.decodeAudioData(data);
     signal.throwIfAborted();
     const byId = new Map(options.assets.map(asset => [asset.id, asset]));
@@ -261,6 +262,14 @@ export async function renderBrowserFilm(options: {
     draw(scenes[0], 0);
     let active = -1;
     recorder.start(250);
+    // WebKit records the AAC encoder's 2112 priming samples on the audio
+    // timeline. Embedded WebKit can omit the Safari vendor string. Safari's
+    // canvas also runs one paint ahead of the recording clock.
+    const safari = globalThis.navigator?.vendor === 'Apple Computer, Inc.';
+    const webkit = safari || 'webkitConvertPointFromNodeToPage' in window ||
+      /AppleWebKit/.test(globalThis.navigator?.userAgent ?? '') && !/Chrome|Chromium|Edg\//.test(globalThis.navigator?.userAgent ?? '');
+    const visualDelay = mimeType.startsWith('video/mp4') && webkit
+      ? 2112 / context.sampleRate + (safari ? 1 / FPS : 0) : 0;
     const audioStart = context.currentTime;
     musicGain.gain.setValueAtTime(0, audioStart);
     const level = options.allowClipAudio === false ? 0.94 : 0.74;
@@ -276,11 +285,14 @@ export async function renderBrowserFilm(options: {
       const tick = () => {
         try {
           signal.throwIfAborted();
-          const time = context.currentTime - audioStart;
-          if (time >= total) { signal.removeEventListener('abort', abort); resolve(); return; }
+          const elapsed = context.currentTime - audioStart;
+          // Ease into compensation during the first half-second so the
+          // recorder gets motion immediately. Finish the fade on schedule.
+          const time = elapsed - visualDelay * Math.min(1, elapsed * 2, Math.max(0, total - elapsed) * 2);
+          if (elapsed >= total) { signal.removeEventListener('abort', abort); resolve(); return; }
           // Tie the cadence to the audio clock. A 120 Hz display needs no
           // more canvas work than a 30 Hz one for the same movie.
-          const currentFrame = Math.floor(time * FPS);
+          const currentFrame = Math.floor(elapsed * FPS);
           if (currentFrame === lastFrame) { frame = requestAnimationFrame(tick); return; }
           lastFrame = currentFrame;
           if (active < 0 || (active + 1 < scenes.length && time >= handoff(scenes[active + 1]))) {

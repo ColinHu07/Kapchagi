@@ -15,6 +15,7 @@ import { analyzeVisuals, refreshSavedVisuals } from './lib/visual-analysis';
 import { emptyImportReport, newestCapture, importCountText, type ImportReport } from './lib/import-report';
 import { importJob } from './lib/google-import-store';
 import { cueClip, openAssetMedia, editorPreview, saveMedia, makeThumbnail, restoreThumbnails, storedMedia } from './lib/media-store';
+import { blendRecording, cueForRecording } from './lib/chorus-blend';
 import { embeddedGrid, type BeatGrid } from './lib/beat-grid';
 import { planRecap, recapDuration } from './lib/recap-plan';
 import { VISUAL_VERSION } from './lib/visual-model';
@@ -43,7 +44,9 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   const [progress, setProgress] = useState(0);
   const [seconds, setSeconds] = useState(60);
   const [ratio, setRatio] = useState<OutputRatio>('portrait');
-  const [song, setSong] = useState<typeof DEFAULT_SONG & { grid?: BeatGrid }>(DEFAULT_SONG);
+  const [track, setTrack] = useState<typeof DEFAULT_SONG & { grid?: BeatGrid; blend?: {url: string; grid: BeatGrid; duration: number} }>(DEFAULT_SONG);
+  const [useBlend, setUseBlend] = useState(true);
+  const song = useBlend && track.blend ? { ...track, ...track.blend } : track;
   const [skipScreens, setSkipScreens] = useState(false);
   const [allowClipAudio, setAllowClipAudio] = useState(true);
   const [finishSong, setFinishSong] = useState(true);
@@ -360,21 +363,41 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     audio.current?.pause(); invalidate(); setBusy('Creating your recap'); setProgress(0); setNotice('');
     const controller = new AbortController(); aborter.current = controller;
     try {
-      const result = await runRecapWork(() => renderBrowserFilm({ beats: exportBeats, assets, ratio, seconds, musicUrl: song.url, allowClipAudio, finishSong, signal: controller.signal, onProgress: setProgress }));
+      const result = await runRecapWork(() => renderBrowserFilm({ beats: exportBeats, assets, ratio, seconds, musicUrl: song.url, musicGrid: song.grid, allowClipAudio, finishSong, signal: controller.signal, onProgress: setProgress }));
       remember(result.url); setFilm(result);
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) setNotice(error instanceof Error ? error.message : 'The export stopped. Please try again.');
     } finally { setBusy(''); aborter.current = null; }
   }
+  function releaseTrack() {
+    audio.current?.pause();
+    setSongPlaying(false);
+    if (!track.builtin) for (const url of [track.url, track.blend?.url]) {
+      if (url) { URL.revokeObjectURL(url); objectUrls.current.delete(url); }
+    }
+  }
   async function chooseMusic(file?: File) {
-    if (!file) return;
+    if (!file || busy) return;
     if (file.size > 40 * 1024 * 1024) { setNotice('Choose a song smaller than 40 MB.'); return; }
     audio.current?.pause(); setSongPlaying(false); invalidate();
-    const grid = embeddedGrid(await file.slice(0, 65536).arrayBuffer().catch(() => new ArrayBuffer(0)));
-    if (!song.builtin) { URL.revokeObjectURL(song.url); objectUrls.current.delete(song.url); }
-    setFinishSong(true); setSongLength(Infinity);
-    setAllowClipAudio(false);
-    setSong({ grid, name: file.name.replace(/\.[^.]+$/, ''), url: remember(URL.createObjectURL(file)), builtin: false });
+    setBusy('Preparing music'); setProgress(0);
+    const controller = new AbortController();
+    aborter.current = controller;
+    try {
+      const grid = embeddedGrid(await file.slice(0, 65536).arrayBuffer());
+      const cue = await cueForRecording(file);
+      const edit = cue && await blendRecording(file, cue);
+      if (controller.signal.aborted) return;
+      releaseTrack();
+      const blend = edit && { url: remember(URL.createObjectURL(edit.file)), grid: edit.grid, duration: edit.duration };
+      setUseBlend(true); setFinishSong(true); setSongLength(blend?.duration ?? Infinity);
+      setAllowClipAudio(false);
+      setTrack({ grid, blend, name: file.name.replace(/\.[^.]+$/, ''), url: remember(URL.createObjectURL(file)), builtin: false });
+    } catch {
+      setNotice('Could not prepare the music. Try choosing the original MP3 again.');
+    } finally {
+      setBusy(''); aborter.current = null;
+    }
   }
   const latest = useMemo(() => newestCapture(assets.map(asset => asset.captureTime)), [assets]);
   const report = project?.importReport;
@@ -433,7 +456,16 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
           </div>
           <aside className="recap-options" aria-label="Recap options">
             <div className="option-block"><div className="option-label"><h2>Photos</h2><button className="underlined" disabled={!!busy} onClick={() => setDialog('photos')}>Add</button></div><p className="date-range">Jan 1, 2026 — latest photo</p>{latest && <p className="range-coverage">Imported through {shortDate(latest)}</p>}{report?.latestSelected && <p className="range-coverage">Selection through {shortDate(report.latestSelected)}</p>}<details className="photo-details"><summary>Photo filters <ChevronDown size={15}/></summary><p>Google photos without camera tags get a visual check. Known screenshots are skipped. AI looks for friends, celebrations, activities, and places across the date range. Documents and routine shots are left out. You can change any choice.</p></details>{report && <><p className="range-coverage">Latest import · {importCountText(report)}</p>{stillCount > 0 && <p className="range-coverage">{stillCount} videos only have a still frame. Auto-picks skip them. Add the original clips from your device to play them.</p>}<details className="photo-details import-details"><summary>Import details <ChevronDown size={15}/></summary><ul><li>{report.skipped.screenshot} screenshots / screen recordings</li><li>{report.skipped.camera} without camera metadata</li><li>{report.skipped.date} outside 2026 / invalid dates</li><li>{report.skipped.unsupported} unsupported or still processing</li></ul>{report.failed.length > 0 && <><p>Failed files were not analyzed or counted as highlights.</p><ul className="failed-files">{report.failed.map(item => <li key={item.id}>{item.name}: {item.reason}</li>)}</ul></>}{!report.complete && <p>Import is incomplete. Resume it to include the remaining photos.</p>}</details></>}{!busy && !pendingImport && report?.source === 'google-photos' && !!(report.failed.length || report.pending) && <p className="range-coverage">Google’s selection expired. Use Add to select missing photos again. Your saved photos stay here.</p>}{screens.size > 0 && <label className="checkbox"><input type="checkbox" checked={skipScreens} disabled={!!busy} onChange={event => { setSkipScreens(event.target.checked); invalidate(); }}/>Skip {screens.size} likely {screens.size === 1 ? 'screenshot' : 'screenshots'} in this video</label>}<div className="photo-review-actions">{pendingImport && <button className="underlined" disabled={!!busy} onClick={() => void runGoogleImport()}>{report?.failed.length ? `Retry ${report.failed.length} downloads` : 'Resume import'}</button>}<button className="underlined" disabled={!!busy} onClick={() => { setReviewPage(0); setDialog('review'); }}>Review photos</button>{unfinished && <button className="underlined" disabled={!!busy} onClick={() => void retryHighlights()}>Find highlights</button>}</div></div>
-            <div className="option-block"><div className="option-label"><h2>Music</h2><button className="underlined" disabled={!!busy} onClick={() => musicInput.current?.click()}>Change</button></div><div className="song-row"><button className="song-play icon-button" aria-label={songPlaying ? 'Pause music' : 'Play music'} onClick={async () => { if (songPlaying) audio.current?.pause(); else try { await audio.current?.play(); } catch { setNotice('This song cannot be played in your browser. Choose an MP3 or WAV file.'); } }} disabled={!!busy}>{songPlaying ? <Pause size={17}/> : <Play size={17}/>}</button><div><span title={song.name}>{song.name}</span><small>{song.builtin ? 'Included instrumental' : song.grid ? `${Math.round(60 / song.grid.period)} BPM · beat synced` : 'Your song'}</small></div></div>{!song.builtin && <button className="reset-song" disabled={!!busy} onClick={() => { audio.current?.pause(); URL.revokeObjectURL(song.url); objectUrls.current.delete(song.url); setSong(DEFAULT_SONG); setSongLength(Infinity); setAllowClipAudio(true); invalidate(); }}>Use included music</button>}{clipCount > 0 && <label className="checkbox"><input type="checkbox" checked={allowClipAudio} disabled={!!busy} onChange={e => { setAllowClipAudio(e.target.checked); invalidate(); }}/>Include sound from unmuted clips</label>}</div>
+            <div className="option-block"><div className="option-label"><h2>Music</h2><button className="underlined" disabled={!!busy} onClick={() => musicInput.current?.click()}>Change</button></div><div className="song-row"><button className="song-play icon-button" aria-label={songPlaying ? 'Pause music' : 'Play music'} onClick={async () => { if (songPlaying) audio.current?.pause(); else try { await audio.current?.play(); } catch { setNotice('This song cannot be played in your browser. Choose an MP3 or WAV file.'); } }} disabled={!!busy}>{songPlaying ? <Pause size={17}/> : <Play size={17}/>}</button><div><span title={song.name}>{song.name}</span><small>{song.builtin ? 'Included instrumental' : song.grid ? `${Math.round(60 / song.grid.period)} BPM · beat synced` : 'Your song'}</small></div></div>
+              {track.blend && <label className="checkbox">
+                <input type="checkbox" checked={useBlend} disabled={!!busy} onChange={e => {
+                  audio.current?.pause(); setSongPlaying(false); invalidate();
+                  setUseBlend(e.target.checked); setFinishSong(true);
+                  setSongLength(e.target.checked ? track.blend!.duration : Infinity);
+                }}/>
+                Intro to final chorus
+              </label>}
+              {!song.builtin && <button className="reset-song" disabled={!!busy} onClick={() => { releaseTrack(); setTrack(DEFAULT_SONG); setSongLength(Infinity); setAllowClipAudio(true); invalidate(); }}>Use included music</button>}{clipCount > 0 && <label className="checkbox"><input type="checkbox" checked={allowClipAudio} disabled={!!busy} onChange={e => { setAllowClipAudio(e.target.checked); invalidate(); }}/>Include sound from unmuted clips</label>}</div>
             <div className="option-block"><div className="option-label"><h2>Length</h2><span className="secondary">up to</span></div><div className="choice-group" aria-label="Recap length">{[30,60,90].map(value => <button key={value} aria-pressed={seconds === value} disabled={!!busy} onClick={() => { setSeconds(value); setProject(makeProject(assets, value)); setSelected(0); invalidate(); }}>{value} sec</button>)}</div>
               {fullDuration > seconds + 0.1 && <label className="checkbox">
                 <input type="checkbox" checked={finishSong} disabled={!!busy} onChange={e => { setFinishSong(e.target.checked); invalidate(); }}/>
@@ -460,7 +492,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     <input ref={musicInput} type="file" className="hidden-input" accept="audio/*" onChange={event => { void chooseMusic(event.target.files?.[0]); event.target.value = ''; }}/>
     {/* User-selected music has no speech transcript. */}
     {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-    <audio ref={audio} src={song.url} preload="metadata" onLoadedMetadata={e => setSongLength(e.currentTarget.duration > 0 ? e.currentTarget.duration : Infinity)} onPlay={() => setSongPlaying(true)} onPause={() => setSongPlaying(false)} onEnded={() => setSongPlaying(false)}/>
+    <audio key={song.url} ref={audio} src={song.url} preload="metadata" onLoadedMetadata={e => setSongLength(e.currentTarget.duration > 0 ? e.currentTarget.duration : Infinity)} onPlay={() => setSongPlaying(true)} onPause={() => setSongPlaying(false)} onEnded={() => setSongPlaying(false)}/>
   </div>;
 }
 

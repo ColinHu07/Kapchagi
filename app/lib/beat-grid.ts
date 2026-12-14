@@ -2,6 +2,7 @@ export interface BeatGrid {
   period: number;
   offset: number;
   accents: number[];
+  lift?: number;
 }
 
 // A pre-edited soundtrack may carry its producer's cue sheet. Only read
@@ -18,10 +19,13 @@ export function embeddedGrid(data: ArrayBuffer): BeatGrid | undefined {
     if (end > limit || !bytes[i]) break;
     if (text.decode(bytes.subarray(i, i + 4)) === 'TXXX' && bytes[i + 10] === 3 && end - i < 1024) {
       const [key, raw] = text.decode(bytes.subarray(i + 11, end)).split('\0');
-      if (key === 'KAPCHAGI_GRID' && raw && /^[\d.,]+$/.test(raw)) {
-        const [bpm, offset, ...accents] = raw.split(',').map(Number);
+      if (key === 'KAPCHAGI_GRID' && raw && /^[\d.,]+(?:;lift=\d+)?$/.test(raw)) {
+        const [values, marker] = raw.split(';lift=');
+        const [bpm, offset, ...accents] = values.split(',').map(Number);
+        const lift = Number(marker);
+        if (marker && (!accents.includes(lift) || lift <= 8)) return;
         if (bpm >= 50 && bpm <= 220 && offset >= 0 && offset < 60 / bpm &&
-          accents.every(n => Number.isInteger(n) && n >= 0 && n <= 512)) return { period: 60 / bpm, offset, accents };
+          accents.every(n => Number.isInteger(n) && n >= 0 && n <= 512)) return { period: 60 / bpm, offset, accents, ...(marker ? {lift} : {}) };
       }
     }
     i = end;

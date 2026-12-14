@@ -140,7 +140,8 @@ The web app uses the same handwritten paper design as the desktop, with responsi
 
 - Import camera photos and videos from January 1, 2026 to the latest capture date. Google Photos imports include images without camera tags for visual screening. Local imports still require camera metadata.
 - Review highlights across the imported range, crop photos, add optional captions, and remove scenes.
-- Choose a song or the bundled original instrumental. Preview its audio before rendering.
+- Choose a song or the bundled original instrumental. Preview its audio before rendering. The web editor recognizes the exact source recording for the optional **Intro to final chorus** arrangement locally. The audio stays on the device. The 60-second preset can keep up to eight extra bars for a marked chorus. Turn off **Keep the song’s ending** for a strict limit.
+- The planner adapts scene lengths to each set of photos and clips. A chorus cue increases cut density and can launch a sliding strip of wide photos. Other recordings use their own beat detection or an embedded ID3v2.4 `KAPCHAGI_GRID` tag such as `128,0.05625,8,81,97,113,129,141,145;lift=81` (BPM, offset in seconds, beat indices and the optional chorus beat).
 - Export an actual 720p video entirely in the browser, with a small camera movement, dissolves, and cuts aligned to a detected musical pulse when available. Export uses MP4 where supported, otherwise WebM. Keep the tab open during the real-time render.
 - Draft edits are stored in IndexedDB. New imports include locally cached media and reopen without reselecting originals, unless browser storage has been cleared. Older metadata-only drafts require one reimport. Sample projects never replace a saved personal draft.
 - The web interface uses local visual AI selection with chronological pacing. The desktop app keeps its separate ChatGPT integration.

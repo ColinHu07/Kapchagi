@@ -9,12 +9,21 @@ export type RecapScene = {
   transition: number; intro: number;
 };
 
-// A short, beat-marked edit can end just beyond a length preset. Allow up
-// to four extra bars for its final phrase, keeping the photo budget intact.
+// Give a marked chorus up to eight extra bars to finish its vocal and decay.
 export function recapDuration(preset: number, duration: number, count: number, grid?: BeatGrid, finish = true) {
-  const close = grid && duration > preset && duration <= Math.min(90, preset + 16 * grid.period);
+  const extraBeats = grid?.lift && preset >= 60 ? 32 : 16;
+  const close = grid && duration > preset && duration <= Math.min(90, preset + extraBeats * grid.period);
   const limit = finish && close && count * 4 >= duration ? duration : preset;
   return Math.min(limit, duration, count * 4);
+}
+
+// Allocate more shots per second after a marked lift. Split by total visual
+// weight, so clips still get longer holds than single photos.
+function partition(weights: number[], before: number, after: number, lift: boolean) {
+  const target = weights.reduce((a, b) => a + b, 0) * before / (before + after * (lift ? 1.4 : 1));
+  let index = 0, position = 0;
+  while (index < weights.length - 1 && position < target) position += weights[index++];
+  return index;
 }
 
 // Gather nearby landscape stills into strips, retaining order within each
@@ -49,10 +58,19 @@ function groupShots(shots: Shot[], tall: boolean, reveal: boolean) {
 // Find the lowest-cost sequence of boundaries on the music grid. A smooth
 // running-time penalty prevents a long run of clips from using up the tail.
 // Use subdivisions only when there aren't enough beats for all the shots.
-function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: number) {
+function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: number): number[] | undefined {
   const { period, offset, accents } = grid;
   const pickup = intro ? Math.round((intro - offset) / period) : 0;
   const length = (total - offset) / period - pickup;
+  if (grid.lift && weights.length >= 4) {
+    const cue = offset + grid.lift * period;
+    if (cue > intro + 2 * period && cue < total - 2 * period) {
+      const split = partition(weights, cue - intro, total - cue, true);
+      const before = timedEnds(weights.slice(0, split), cue, grid, intro);
+      const after = timedEnds(weights.slice(split), total, grid, cue);
+      if (before && after) return before.concat(after);
+    }
+  }
   let divisions = 1;
   while (length * divisions < weights.length && divisions < 8) divisions *= 2;
   const ticks = Math.round(length * divisions);
@@ -72,7 +90,7 @@ function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: numb
     const latest = ticks - (weights.length - 1 - i);
     for (let stop = last ? ticks : i + 1; stop <= latest; stop++) {
       const beat = pickup + stop / divisions;
-      const accent = hits.has(beat) ? 14 : beat % 4 === 0 ? 0.32 : Number.isInteger(beat) ? 0.14 : 0;
+      const accent = hits.has(beat) ? 14 : (beat - (grid.lift ?? 0)) % 4 === 0 ? 0.32 : Number.isInteger(beat) ? 0.14 : 0;
       const penalty = 0.10 * ((stop - ideal) / divisions) ** 2 - accent;
       for (let j = Math.max(i, stop - Math.ceil(span + 6 * divisions)); j < stop; j++) {
         const cost = costs[j] + penalty + ((stop - j - span) / divisions) ** 2 / Math.max(1, span / divisions);
@@ -102,14 +120,12 @@ function landscapeBreak(shots: Shot[], grid: BeatGrid, start: number, end: numbe
     else regular.push([i]);
   });
   if (wide.length < 4 || wide.length > 5) return;
-  const cue = grid.accents.map(n => grid.offset + n * grid.period).find(t => t >= start + 6 && t < end - 8);
+  const cue = (grid.lift ? [grid.lift] : grid.accents).map(n => grid.offset + n * grid.period).find(t => t >= start + 6 && t < end - 8);
   if (!cue) return;
   const ending = end < total ? regular.pop() : undefined;
   const weights = regular.map(([i]) => shots[i].asset.kind === 'video' ? 1.95 : 1);
   const duration = grid.period * (wide.length + 1);
-  const target = weights.reduce((a, b) => a + b, 0) * (cue - start) / (end - start - duration);
-  let index = 0, position = 0;
-  while (index < weights.length - 1 && position < target) position += weights[index++];
+  const index = partition(weights, cue - start, end - cue - duration, !!grid.lift);
   const before = timedEnds(weights.slice(0, index), cue, grid, start);
   const after = timedEnds(weights.slice(index), end, grid, cue + duration);
   if (!before || !after) return;
@@ -141,9 +157,10 @@ export function planRecap(shots: Shot[], tall: boolean, total: number, grid?: Be
     const end = ends[i];
     const onset = grid ? (start - grid.offset) / grid.period : i;
     const accent = grid?.accents.includes(Math.round(onset)) && Math.abs(onset - Math.round(onset)) < 0.01;
+    const barBeat = onset - (grid?.lift ?? 0);
     const span = Math.min(previous, end - start);
     let effect: Effect = 'cut';
-    if (i && span >= 0.38 && (accent || (i - change >= 3 && (indices.length > 1 || Math.abs(onset - Math.round(onset / 4) * 4) < 0.001)))) {
+    if (i && span >= 0.38 && (accent || (i - change >= 3 && (indices.length > 1 || Math.abs(barBeat - Math.round(barBeat / 4) * 4) < 0.001)))) {
       effect = indices.length > 1 ? 'split' : (['whip', 'zoom', 'split', 'whip', 'zoom'] as const)[effectIndex++ % 5];
       if (i === groups.length - 1) effect = 'zoom';
       change = i;
