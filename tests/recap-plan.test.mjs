@@ -142,3 +142,21 @@ test('a marked chorus increases the cut rate across different collections and pr
     assert.deepEqual(plan.flatMap(s=>s.indices).sort((a,b)=>a-b),shots.map((_,i)=>i));
   }
 });
+
+test('full song gives clips room, retains every highlight and follows the music to 3:29', () => {
+  const grid = {period:60/128,offset:0.091,lift:151,accents:[8,81,145,151,215,279,327,369,401,429,433,438]};
+  for(const n of [72,93,107]) for(const tall of [false,true]) {
+    const shots=makeShots(n);
+    for(const {asset} of shots) asset.durationMs=8000;
+    const total=recapDuration(209,209,n,grid);
+    const plan=planRecap(shots,tall,total,grid);
+    assert.equal(plan.at(-1).end,209);
+    assert.deepEqual(plan.flatMap(s=>s.indices).sort((a,b)=>a-b),shots.map((_,i)=>i));
+    const holds=kind=>plan.slice(1,-1).filter(s=>s.indices.length===1 && shots[s.indices[0]].asset.kind===kind)
+      .map(s=>s.end-s.start).sort((a,b)=>a-b);
+    const median=times=>times[Math.floor(times.length/2)];
+    const clip=median(holds('video')), photo=median(holds('image'));
+    assert.ok(clip>=2.3 && clip>photo && photo>=0.9, JSON.stringify({n,tall,clip,photo}));
+    assert.ok(plan.some(s=>Math.abs(s.start-grid.offset-grid.lift*grid.period)<0.0001));
+  }
+});

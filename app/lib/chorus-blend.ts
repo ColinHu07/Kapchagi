@@ -41,6 +41,61 @@ function firstFrame(channels: Float32Array[], rate: number, introEnd: number) {
   return 0;
 }
 
+function pcmWave(frames: number, count: number, rate: number) {
+  const buffer = new ArrayBuffer(44 + frames * count * 2);
+  const wav = new DataView(buffer);
+  wav.setUint32(0, 0x52494646); // RIFF
+  wav.setUint32(4, buffer.byteLength - 8, true);
+  wav.setUint32(8, 0x57415645); // WAVE
+  wav.setUint32(12, 0x666d7420); // fmt
+  wav.setUint32(16, 16, true);
+  wav.setUint16(20, 1, true);
+  wav.setUint16(22, count, true);
+  wav.setUint32(24, rate, true);
+  wav.setUint32(28, rate * count * 2, true);
+  wav.setUint16(32, count * 2, true);
+  wav.setUint16(34, 16, true);
+  wav.setUint32(36, 0x64617461); // data
+  wav.setUint32(40, buffer.byteLength - 44, true);
+
+  return { buffer, wav };
+}
+
+// Keep the music-video recording in order, from the first piano note through
+// the last vocal. Only fade the trailing outdoor sound. Anchor the grid to
+// the final downbeat, so cutting the quiet lead-in moves every cue with it.
+export function fullRecording(channels: Float32Array[], rate: number, cue: ChorusCue) {
+  const duration = 209;
+  const start = firstFrame(channels, rate, cue.introEnd);
+  const frames = Math.round(duration * rate);
+  if (!channels.length || channels.some(src => src.length < start + frames)) {
+    throw new Error('The full recording is incomplete.');
+  }
+  const period = 60 / cue.bpm;
+  const anchor = cue.chorusStart - start / rate;
+  const finalBeat = Math.floor(anchor / period);
+  const grid: BeatGrid = {
+    period, offset: anchor - finalBeat * period,
+    lift: finalBeat - 218,
+    accents: [8, ...[-288, -224, -218, -154, -90, -42, 0, 32, 60, 64, 69].map(n => finalBeat + n)],
+  };
+  const { buffer, wav } = pcmWave(frames, channels.length, rate);
+  // Use a single gain for the entire master, including inter-sample peaks
+  // that the MP3 decoder can return above unity.
+  let peak = 1;
+  for (const src of channels) {
+    for (let i = start; i < start + frames; i++) peak = Math.max(peak, Math.abs(src[i]));
+  }
+  const gain = 0.97 * 32767 / peak;
+  for (let i = 0; i < frames; i++) {
+    const level = gain * ease((frames - 1 - i) / (rate * 3));
+    for (let c = 0; c < channels.length; c++) {
+      wav.setInt16(44 + (i * channels.length + c) * 2, Math.round(channels[c][start + i] * level), true);
+    }
+  }
+  return { buffer, grid, duration };
+}
+
 // Render once to interleaved 16-bit PCM, so both the audio element and the
 // recorder hear the same splice. No second copy of the full decoded song.
 export function arrangeChorus(channels: Float32Array[], rate: number, cue: ChorusCue) {
@@ -60,22 +115,7 @@ export function arrangeChorus(channels: Float32Array[], rate: number, cue: Choru
   const skip = Math.round(chorusStart * rate) - join;
   const frames = Math.round(end * rate) - skip;
   const beat = period * rate;
-  const buffer = new ArrayBuffer(44 + frames * count * 2);
-  const wav = new DataView(buffer);
-  wav.setUint32(0, 0x52494646); // RIFF
-  wav.setUint32(4, buffer.byteLength - 8, true);
-  wav.setUint32(8, 0x57415645); // WAVE
-  wav.setUint32(12, 0x666d7420); // fmt
-  wav.setUint32(16, 16, true);
-  wav.setUint16(20, 1, true);
-  wav.setUint16(22, count, true);
-  wav.setUint32(24, rate, true);
-  wav.setUint32(28, rate * count * 2, true);
-  wav.setUint16(32, count * 2, true);
-  wav.setUint16(34, 16, true);
-  wav.setUint32(36, 0x64617461); // data
-  wav.setUint32(40, buffer.byteLength - 44, true);
-
+  const { buffer, wav } = pcmWave(frames, count, rate);
   const verse = 10 ** (cue.introDb / 20), chorus = 10 ** (cue.chorusDb / 20);
   const filter = 1 - Math.exp(-2 * Math.PI * 1300 / rate);
   channels.forEach((src, c) => {
@@ -107,10 +147,14 @@ export function arrangeChorus(channels: Float32Array[], rate: number, cue: Choru
   return { buffer, grid, duration: frames / rate };
 }
 
-export async function blendRecording(file: Blob, cue: ChorusCue) {
+export async function prepareRecording(file: Blob, cue: ChorusCue) {
   const decoder = new OfflineAudioContext(2, 1, 44100);
   const song = await decoder.decodeAudioData(await file.arrayBuffer());
   const channels = Array.from({length: song.numberOfChannels}, (_, i) => song.getChannelData(i));
-  const edit = arrangeChorus(channels, song.sampleRate, cue);
-  return { file: new Blob([edit.buffer], {type:'audio/wav'}), grid: edit.grid, duration: edit.duration };
+  const audio = ({buffer, grid, duration}: ReturnType<typeof arrangeChorus>) =>
+    ({ file: new Blob([buffer], {type:'audio/wav'}), grid, duration });
+  return {
+    full: audio(fullRecording(channels, song.sampleRate, cue)),
+    blend: audio(arrangeChorus(channels, song.sampleRate, cue)),
+  };
 }

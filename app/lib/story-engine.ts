@@ -4,7 +4,7 @@ import type {
   StoryChapter,
   StoryProject,
 } from "./types";
-import { similarImages, VISUAL_VERSION } from './visual-model';
+import { cosine, hashDistance, similarImages, VISUAL_VERSION } from './visual-model';
 export const SELECTION_VERSION = 6;
 
 const ACCENTS = ["#80563d", "#65704d", "#9b8a6f", "#6e7566"];
@@ -22,7 +22,13 @@ export function createStoryProject(
   seconds = 60,
   previous?: StoryProject | null,
 ): StoryProject {
-  const eligible = selectDiverseAssets(assets, Math.min(180, Math.round(seconds * 1.7)));
+  // Short montages cut rapidly. For a whole song, budget about two seconds
+  // per pick before redistributing time from stills to moving clips.
+  const long = seconds > 90;
+  const limit = long ? Math.max(80, Math.round(seconds / 1.95)) : Math.round(seconds * 1.7);
+  const edited = new Set(previous?.beats.filter(b => b.locked || b.caption || b.trimStartMs).map(b => b.assetId));
+  const pool = edited.size ? assets.map(a => edited.has(a.id) ? { ...a, manual: true } : a) : assets;
+  const eligible = selectDiverseAssets(pool, Math.min(180, limit), long);
   const presentQuarters = [...new Set(eligible.map((asset) => asset.quarter))];
   const chapters: StoryChapter[] = presentQuarters.map((quarter) => ({
     id: `chapter-${quarter}`,
@@ -104,11 +110,20 @@ function priority(asset: LocalAssetManifest) {
   return (asset.visual?.score ?? 0) + (asset.kind === 'video' ? 12 : 0);
 }
 
-export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number) {
+// A longer story can include supporting angles from an outing. Only consider
+// close calls against the neutral label, never a rejected subject or a burst.
+function supportingMoment(asset: LocalAssetManifest) {
+  const v = asset.visual;
+  return v?.reason === 'unclear' && !v.duplicateOf && v.embedding.length === 512 &&
+    v.score >= 54 && v.margin >= (asset.kind === 'video' ? -0.012 : -0.006);
+}
+
+export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number, long = false) {
   const candidates = assets.filter(asset => !asset.excluded && (asset.manual ||
-    (asset.visual?.version === VISUAL_VERSION && asset.visual.eligible && !asset.visual.provisional
+    (asset.visual?.version === VISUAL_VERSION && (asset.visual.eligible || (long && supportingMoment(asset))) && !asset.visual.provisional
       && !asset.videoStill && !likelyScreenCapture(asset))))
-    .sort((a, b) => Number(!!b.manual) - Number(!!a.manual) || priority(b) - priority(a) || a.captureTime.localeCompare(b.captureTime));
+    .sort((a, b) => Number(!!b.manual) - Number(!!a.manual) || Number(!!b.visual?.eligible) - Number(!!a.visual?.eligible)
+      || priority(b) - priority(a) || a.captureTime.localeCompare(b.captureTime));
   const unique: LocalAssetManifest[] = [];
   // Exact copies can occur months apart. Only compare 512-value vectors
   // inside the 48-hour window used by similarImages. A manually included
@@ -125,7 +140,16 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number)
     if (!asset.manual) {
       if (visual.fingerprint && fingerprints.has(visual.fingerprint)) continue;
       if (provisional.some(other => similarImages(visual, other, Infinity))) continue;
-      const matches = (key: number) => groups.get(key)?.some(other => similarImages(visual, other.visual, Math.abs(time - other.time)));
+      const matches = (key: number) => groups.get(key)?.some(other => {
+        const apart = Math.abs(time - other.time);
+        if (!similarImages(visual, other.visual, apart)) return false;
+        // Keep distinct footage from the same event if both the composition
+        // and the capture time changed. Still suppress repeated poses.
+        if (long && apart > 45000 && (asset.kind === 'video' || apart > 120000)
+          && hashDistance(visual.perceptualHash, other.visual.perceptualHash) > 21
+          && cosine(visual.embedding, other.visual.embedding) < 0.93) return false;
+        return true;
+      });
       if (matches(bucket) || matches(bucket - 1) || matches(bucket + 1)) continue;
     }
     unique.push(asset);
@@ -147,7 +171,9 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number)
       const monthCount = months.get(month) ?? 0;
       const dayCount = days.get(day) ?? 0;
       const categoryCount = categories.get(asset.visual?.label ?? '') ?? 0;
-      return priority(asset) + 24 / (1 + monthCount) + 18 / (1 + dayCount) + 6 / (1 + categoryCount);
+      const supporting = long && !asset.visual?.eligible ? 24 : 0;
+      const movement = long && asset.kind === 'video' && asset.durationMs >= 3000 ? 5 : 0;
+      return priority(asset) + movement - supporting + 24 / (1 + monthCount) + 18 / (1 + dayCount) + 6 / (1 + categoryCount);
     };
     let best = 0, bestScore = score(remaining[0]);
     for (let i = 1; i < remaining.length; i++) {

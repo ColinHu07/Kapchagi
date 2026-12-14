@@ -20,7 +20,7 @@ export function recapDuration(preset: number, duration: number, count: number, g
 // Allocate more shots per second after a marked lift. Split by total visual
 // weight, so clips still get longer holds than single photos.
 function partition(weights: number[], before: number, after: number, lift: boolean) {
-  const target = weights.reduce((a, b) => a + b, 0) * before / (before + after * (lift ? 1.4 : 1));
+  const target = weights.reduce((a, b) => a + b, 0) * before / (before + after * (lift ? (before + after > 90 ? 1.16 : 1.4) : 1));
   let index = 0, position = 0;
   while (index < weights.length - 1 && position < target) position += weights[index++];
   return index;
@@ -58,7 +58,7 @@ function groupShots(shots: Shot[], tall: boolean, reveal: boolean) {
 // Find the lowest-cost sequence of boundaries on the music grid. A smooth
 // running-time penalty prevents a long run of clips from using up the tail.
 // Use subdivisions only when there aren't enough beats for all the shots.
-function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: number): number[] | undefined {
+function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: number, long = total > 90): number[] | undefined {
   const { period, offset, accents } = grid;
   const pickup = intro ? Math.round((intro - offset) / period) : 0;
   const length = (total - offset) / period - pickup;
@@ -66,8 +66,8 @@ function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: numb
     const cue = offset + grid.lift * period;
     if (cue > intro + 2 * period && cue < total - 2 * period) {
       const split = partition(weights, cue - intro, total - cue, true);
-      const before = timedEnds(weights.slice(0, split), cue, grid, intro);
-      const after = timedEnds(weights.slice(split), total, grid, cue);
+      const before = timedEnds(weights.slice(0, split), cue, grid, intro, long);
+      const after = timedEnds(weights.slice(split), total, grid, cue, long);
       if (before && after) return before.concat(after);
     }
   }
@@ -93,7 +93,13 @@ function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: numb
       const accent = hits.has(beat) ? 14 : (beat - (grid.lift ?? 0)) % 4 === 0 ? 0.32 : Number.isInteger(beat) ? 0.14 : 0;
       const penalty = 0.10 * ((stop - ideal) / divisions) ** 2 - accent;
       for (let j = Math.max(i, stop - Math.ceil(span + 6 * divisions)); j < stop; j++) {
-        const cost = costs[j] + penalty + ((stop - j - span) / divisions) ** 2 / Math.max(1, span / divisions);
+        // An accent can move a boundary, but shouldn't cause a flash
+        // frame or stretch a single moment to fill the whole phrase.
+        const hold = (stop - j) * period / divisions;
+        const pacing = long && weights.length > 8
+          ? 30 * Math.max(0, Math.min(1.35, weights[i]) - hold) ** 2 +
+            6 * Math.max(0, hold - Math.max(2.5, weights[i] * 2)) ** 2 : 0;
+        const cost = costs[j] + pacing + penalty + ((stop - j - span) / divisions) ** 2 / Math.max(1, span / divisions);
         if (cost < next[stop]) { next[stop] = cost; path[stop] = j; }
       }
     }
@@ -107,6 +113,15 @@ function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: numb
     stop = previous[i][stop];
   }
   return ends;
+}
+
+// Reserve longer stretches for motion without allocating a five-second
+// scene to a one-second clip. Both the player and recorder use this plan.
+function shotWeight(shot: Shot, total: number) {
+  if (shot.asset.kind !== 'video') return 1;
+  if (total <= 90) return 1.95;
+  const seconds = shot.asset.durationMs / 1000;
+  return seconds > 0 ? Math.min(2.45, Math.max(0.65, seconds / 1.65)) : 2.2;
 }
 
 // With just a handful of wide shots spread through the year, make one
@@ -123,10 +138,10 @@ function landscapeBreak(shots: Shot[], grid: BeatGrid, start: number, end: numbe
   const cue = (grid.lift ? [grid.lift] : grid.accents).map(n => grid.offset + n * grid.period).find(t => t >= start + 6 && t < end - 8);
   if (!cue) return;
   const ending = end < total ? regular.pop() : undefined;
-  const weights = regular.map(([i]) => shots[i].asset.kind === 'video' ? 1.95 : 1);
+  const weights = regular.map(([i]) => shotWeight(shots[i], total));
   const duration = grid.period * (wide.length + 1);
   const index = partition(weights, cue - start, end - cue - duration, !!grid.lift);
-  const before = timedEnds(weights.slice(0, index), cue, grid, start);
+  const before = timedEnds(weights.slice(0, index), cue, grid, start, total > 90);
   const after = timedEnds(weights.slice(index), end, grid, cue + duration);
   if (!before || !after) return;
   regular.splice(index, 0, wide);
@@ -145,7 +160,7 @@ export function planRecap(shots: Shot[], tall: boolean, total: number, grid?: Be
   const outro = reveal && total - tail >= 2 && total - tail <= 4;
   const interlude = tall && grid && reveal ? landscapeBreak(shots, grid, intro, outro ? tail : total, total) : undefined;
   const groups = interlude?.groups ?? groupShots(shots, tall, reveal);
-  const weights = groups.map(indices => indices.length > 1 ? indices.length * 1.12 : shots[indices[0]].asset.kind === 'video' ? 1.95 : 1);
+  const weights = groups.map(indices => indices.length > 1 ? indices.length * 1.12 : shotWeight(shots[indices[0]], total));
   const timed = interlude?.ends ?? (grid && (outro
     ? timedEnds(weights.slice(0, -1), tail, grid, intro)?.concat(total)
     : timedEnds(weights, total, grid, intro)));

@@ -207,3 +207,20 @@ test('a 1,877-item library ranks across the year with saved edits and without re
   assert.equal(new Set(selected.map(item => item.captureTime.slice(0, 7))).size, 12);
   assert.ok(parsed.mock.callCount() <= assets.length);
 });
+
+test('full songs include additional social moments and motion without padding from rejected subjects',()=>{
+  const shots=Array.from({length:72},(_,i)=>photo(String(i),'2026-01-01'));
+  for (const reason of ['unclear','routine','ground','promo','document','passive','object','unavailable']) {
+    const clip={...photo(reason,'2026-02-01',58,false),kind:'video',durationMs:9000};
+    Object.assign(clip.visual,{reason,embedding:new Int8Array(512).fill(1),margin:-0.004});
+    shots.push(clip);
+  }
+  const before=createStoryProject(shots,2026,'UTC',60);
+  before.beats[0].caption='Snow day';
+  const full=createStoryProject(shots,2026,'UTC',209,before);
+  assert.equal(before.beats.length,72);
+  assert.equal(full.beats.length,73);
+  assert.equal(full.beats.at(-1).assetId,'unclear');
+  assert.equal(full.beats[0].caption,'Snow day');
+  assert.equal(createStoryProject(Array.from({length:240},(_,i)=>photo(String(i),'2026-01-01')),2026,'UTC',209).beats.length,107);
+});

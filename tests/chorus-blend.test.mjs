@@ -58,3 +58,21 @@ test('a mono instrumental is already fading in a bar before the vocal', () => {
   assert.equal(at(36),0);
   assert.ok(at(38)>0 && at(38)<at(40) && at(40)<at(48));
 });
+
+test('the full music-video preset is a continuous 3:29 with aligned markers and the complete vocal', async () => {
+  const { fullRecording } = await import('../app/lib/chorus-blend.ts');
+  const rate = 8000;
+  const src = new Float32Array(rate*217);
+  for (let i=2.36*rate;i<src.length;i++) src[i]=0.4*Math.cos(i/193);
+  const {buffer,duration,grid}=fullRecording([src],rate,finalChorus);
+  const out=new DataView(buffer);
+  assert.equal(duration,209);
+  assert.equal(out.byteLength,44+2*209*rate);
+  assert.equal(grid.lift,151);
+  assert.ok(Math.abs(grid.offset+369*grid.period-(175.4-2.344))<1e-6);
+  for(let i=0;i<206*rate;i+=419) {
+    assert.ok(Math.abs(out.getInt16(44+2*i,true)-src[i+18752]*32767*0.97)<1);
+  }
+  assert.equal(out.getInt16(out.byteLength-2,true),0);
+  assert.throws(()=>fullRecording([src.slice(0,60*rate)],rate,finalChorus));
+});

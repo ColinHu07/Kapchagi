@@ -23,7 +23,7 @@ test('the year reveal keeps the runtime, with occasional native-style transition
 
 // Simulate the browser's clock, media lifetimes and drawing commands. No
 // large files, actual codec work, or wall-clock delays occur in these tests.
-function simulation(t, { hidden = false, portrait = false } = {}) {
+function simulation(t, { hidden = false, portrait = false, seconds = 60, count = 88, musicGrid } = {}) {
   const stats = { current: 0, peak: 0, closed: 0, frames: 0, clips: 0, music: 0, audioNodes: 0,
     disconnected: 0, progress: [], captions: new Set(), masks: 0, posters: 0, canvases: [], tracksStopped: 0 };
   const acquire = () => { stats.peak = Math.max(stats.peak, ++stats.current); };
@@ -87,7 +87,7 @@ function simulation(t, { hidden = false, portrait = false } = {}) {
     async resume() {}
     async close() { stats.closed++; }
     createMediaStreamDestination() { return { stream: { getAudioTracks: () => [{ stop() { stats.tracksStopped++; } }] } }; }
-    async decodeAudioData() { return { sampleRate: 8000, duration: 95, getChannelData: () => new Float32Array() }; }
+    async decodeAudioData() { return { sampleRate: 8000, duration: Math.max(95, seconds), getChannelData: () => new Float32Array() }; }
     createGain() { return { ...node(), gain: { setValueAtTime() {}, linearRampToValueAtTime() {} } }; }
     createBufferSource() { return { ...node(), start() { stats.music++; }, stop() {} }; }
     createMediaElementSource(video) {
@@ -124,11 +124,11 @@ function simulation(t, { hidden = false, portrait = false } = {}) {
     id, kind: id % 3 === 1 ? 'video' : 'image', previewUrl: 'blob:' + id, previewIsImage: true, width: 4000, height: 3000,
   }));
   const crop = { x: 50, y: 50 };
-  const beats = assets.slice(0, 88).map(({ id }) => ({
+  const beats = assets.slice(0, count).map(({ id }) => ({
     assetId: id, originalAudio: id % 2 === 1, caption: 'scene ' + id, cropLandscape: crop, cropPortrait: crop
   }));
   const run = () => renderBrowserFilm({
-    beats, assets, seconds: 60, ratio: portrait ? 'portrait' : 'landscape',
+    beats, assets, seconds, musicGrid, ratio: portrait ? 'portrait' : 'landscape',
     musicUrl: 'song', signal: new AbortController().signal, onProgress: p => stats.progress.push(p)
   });
   return { run, stats };
@@ -164,4 +164,18 @@ test('hiding a recording tab releases tracks, scenes and audio without waiting f
   assert.equal(stats.current, 0);
   assert.equal(stats.closed, 1);
   assert.equal(stats.tracksStopped, 2);
+});
+
+test('full song export holds at most three scenes and releases all 107 shots', async t => {
+  const musicGrid = {period:60/128,offset:0.091,lift:151,accents:[8,81,145,151,215,279,327,369,401,429,433,438]};
+  const { run, stats } = simulation(t, { portrait:true, seconds:209, count:107, musicGrid });
+  const film = await run();
+  URL.revokeObjectURL(film.url);
+  assert.equal(film.duration,209);
+  assert.equal(stats.captions.size,107);
+  assert.equal(stats.clips,36);
+  assert.equal(stats.peak,3);
+  assert.equal(stats.current,0);
+  assert.equal(stats.tracksStopped,2);
+  assert.equal(stats.closed,1);
 });
