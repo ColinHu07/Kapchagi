@@ -16,3 +16,30 @@ export function importCountText(report: ImportReport) {
   const skipped = Object.values(report.skipped).reduce((a, b) => a + b, 0);
   return `${report.selected} selected · ${report.imported} imported · ${skipped} filtered · ${report.failed.length} failed${report.pending ? ` · ${report.pending} pending` : ''}`;
 }
+
+// Count what will actually appear after the editor's skip filters, independently
+// of the most recent batch. Use the same local calendar as the review grid.
+export function recapCoverage(
+  assets: readonly { id: string; captureTime: string; kind: string }[],
+  beats: readonly { assetId: string }[],
+) {
+  const included = new Set(beats.map(beat => beat.assetId));
+  const months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ').map((name, index) =>
+    ({ name, index, photos: 0, clips: 0, highlights: 0 }));
+  let lastHighlight: string | undefined;
+  let lastMonth = -1;
+  for (const asset of assets) {
+    const date = new Date(asset.captureTime);
+    if (!Number.isFinite(date.valueOf())) continue;
+    const month = months[date.getMonth()];
+    lastMonth = Math.max(lastMonth, month.index);
+    if (asset.kind === 'video') month.clips++;
+    else month.photos++;
+    if (included.has(asset.id)) {
+      month.highlights++;
+      if (!lastHighlight || date.getTime() > Date.parse(lastHighlight)) lastHighlight = asset.captureTime;
+    }
+  }
+  const rows = months.slice(0, lastMonth + 1);
+  return { rows, lastHighlight, missing: rows.filter(row => !row.highlights).map(row => row.name) };
+}

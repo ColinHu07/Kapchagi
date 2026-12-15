@@ -67,3 +67,18 @@ test('a 663-item selection spanning the year retains photos with stripped camera
  assert.equal(accepted.length,663);
  assert.equal(newestCapture(accepted.map(x=>x.createTime)),item.createTime);
 });
+
+test('coverage distinguishes the last exported highlight from a December import and missing months',async()=>{
+  const { recapCoverage } = await import('../app/lib/import-report.ts');
+  const item = (id, month, kind='image') => ({ id, kind, captureTime:new Date(2026,month-1,6,12).toISOString() });
+  const june = item('june',6,'video'), december = item('png',12), july = item('july',7);
+  const assets = [december,june,july];
+  const report = recapCoverage(assets,[{assetId:'june'}]);
+  assert.equal(report.lastHighlight,june.captureTime);
+  assert.deepEqual(report.rows[5],{name:'Jun',index:5,photos:0,clips:1,highlights:1});
+  assert.deepEqual(report.rows[7],{name:'Aug',index:7,photos:0,clips:0,highlights:0});
+  assert.deepEqual(report.rows[11],{name:'Dec',index:11,photos:1,clips:0,highlights:0});
+  assert.deepEqual(report.missing.slice(-6),['Jul','Aug','Sep','Oct','Nov','Dec']);
+  assert.equal(recapCoverage(assets,[{assetId:'png'}]).lastHighlight,december.captureTime);
+  assert.deepEqual(recapCoverage([],[]).rows,[]);
+});

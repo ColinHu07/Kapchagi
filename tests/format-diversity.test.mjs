@@ -76,3 +76,19 @@ test('phone-shaped PNG grabs can be manually restored but never win an automatic
   assert.equal(selectDiverseAssets([grab],102).length,0);
   assert.equal(selectDiverseAssets([{...grab,manual:true}],102).length,1);
 });
+
+test('a busy winter cannot crowd distinct eligible late months out of a full recap', () => {
+  const winter = Array.from({length: 140}, (_,i) => ({
+    ...photo('winter-'+i, 99, '2026-01-' + String(1 + i%28).padStart(2,'0')), kind:'video', durationMs:5000
+  }));
+  const late = [photo('summer', 60, '2026-07-03'), photo('autumn', 61, '2026-11-03')];
+  const rejected = photo('screen',99,'2026-12-03');
+  rejected.visual.eligible = false;
+  const keep = {...photo('pinned',10,'2026-01-08'),manual:true};
+  const assets = [...winter,keep,...late,rejected];
+  const chosen = selectDiverseAssets(assets,110,true);
+  assert.equal(chosen.length,110);
+  assert.ok([keep,...late].every(asset => chosen.includes(asset)));
+  assert.ok(!chosen.includes(rejected));
+  assert.deepEqual(selectDiverseAssets(assets,1,true),[keep]);
+});

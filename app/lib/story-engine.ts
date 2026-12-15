@@ -193,14 +193,28 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number,
   }
   const picked = unique.filter(asset => asset.manual);
   const remaining = unique.filter(asset => !asset.manual);
-  const months = new Map<string, number>(), days = new Map<string, number>(), categories = new Map<string, number>();
+  // Match the review calendar even for evening photos recorded in UTC the next day.
+  const calendar = new Map(unique.map(asset => {
+    const date = new Date(asset.captureTime);
+    return [asset, { month: date.getMonth(), day: date.toDateString() }];
+  }));
+  const months = new Map<number, number>(), days = new Map<string, number>(), categories = new Map<string, number>();
   const count = (asset: LocalAssetManifest, delta = 1) => {
-    for (const [map, key] of [[months, asset.captureTime.slice(0, 7)], [days, asset.captureTime.slice(0, 10)], [categories, asset.visual?.label ?? '']] as const) map.set(key, (map.get(key) ?? 0) + delta);
+    const { month, day } = calendar.get(asset)!;
+    const category = asset.visual?.label ?? '';
+    months.set(month, (months.get(month) ?? 0) + delta);
+    days.set(day, (days.get(day) ?? 0) + delta);
+    categories.set(category, (categories.get(category) ?? 0) + delta);
   };
   for (const asset of picked) count(asset);
+  // Give every month with a verified, distinct highlight a place before
+  // filling extra slots. Never relax the filters to fill an empty month.
+  const uncovered = new Set(remaining.filter(a => a.visual?.eligible).map(a => calendar.get(a)!.month));
+  for (const asset of picked) if (!likelyScreenCapture(asset)) uncovered.delete(calendar.get(asset)!.month);
   while (picked.length < limit && remaining.length) {
     const score = (asset: LocalAssetManifest) => {
-      const month = asset.captureTime.slice(0, 7), day = asset.captureTime.slice(0, 10);
+      const { month, day } = calendar.get(asset)!;
+      if (uncovered.size && (!uncovered.has(month) || !asset.visual?.eligible)) return -Infinity;
       const monthCount = months.get(month) ?? 0;
       const dayCount = days.get(day) ?? 0;
       const categoryCount = categories.get(asset.visual?.label ?? '') ?? 0;
@@ -214,6 +228,7 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number,
       if (candidate > bestScore) { best = i; bestScore = candidate; }
     }
     picked.push(...remaining.splice(best, 1));
+    uncovered.delete(calendar.get(picked[picked.length - 1])!.month);
     count(picked[picked.length - 1]);
   }
   // Break close ties in favor of a landscape strip. Only swap comparable
@@ -223,14 +238,14 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number,
   for (const photo of remaining) {
     if (needed <= 0) break;
     if (!wide(photo) || photo.height <= 0 || photo.width < photo.height * 1.25) continue;
-    const month = photo.captureTime.slice(0, 7), day = photo.captureTime.slice(0, 10);
+    const { month, day } = calendar.get(photo)!;
     const label = photo.visual!.label;
     let replace = -1;
     for (let i = 0; i < picked.length; i++) {
       const item = picked[i];
-      if (item.manual || item.kind !== 'image' || wide(item) || !item.captureTime.startsWith(month)) continue;
+      if (item.manual || item.kind !== 'image' || wide(item) || calendar.get(item)!.month !== month) continue;
       if (priority(item) > priority(photo) + 4) continue;
-      const oldDay = item.captureTime.slice(0, 10), oldLabel = item.visual!.label;
+      const oldDay = calendar.get(item)!.day, oldLabel = item.visual!.label;
       if (day !== oldDay && days.get(day) && days.get(oldDay) === 1) continue;
       if (label !== oldLabel && categories.get(label) && categories.get(oldLabel) === 1) continue;
       if (replace < 0 || priority(item) < priority(picked[replace])) replace = i;

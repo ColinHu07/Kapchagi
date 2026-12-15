@@ -44,3 +44,8 @@
 
 .clip-badge{position:absolute;left:8px;top:8px;padding:4px;border-radius:50%;background:#20150dcc;color:white;pointer-events:none}
 .preview-meta{align-items:center;gap:6px;flex-wrap:wrap}
+.month-gap{font-size:17px;color:var(--brown);margin-top:6px}
+.month-detail table{width:100%;font-size:16px;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
+.month-detail th:first-child{text-align:left}
+.month-detail th,.month-detail td{border-bottom:1px solid var(--line);padding:4px 0}
+.month-detail button.underlined{font-size:inherit;min-height:34px}
