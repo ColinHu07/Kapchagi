@@ -75,6 +75,35 @@ function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: numb
   while (length * divisions < weights.length && divisions < 8) divisions *= 2;
   const ticks = Math.round(length * divisions);
   if (ticks < weights.length || ticks > 2500 || length <= 0) return;
+  // Use beat positions to bound the search, but cost and return the
+  // measured times. Each compulsory tick becomes a barrier: no scene can
+  // cross it. Exclude intervening ticks to keep one shot per stressed word.
+  const times = Float64Array.from({length: ticks + 1}, (_, i) => offset + (pickup + i / divisions) * period);
+  times[0] = intro;
+  times[ticks] = total;
+  const toTick = (t: number) => Math.round(((t - offset) / period - pickup) * divisions);
+  const strong = new Set<number>();
+  const locked = new Set<number>();
+  const blocked = new Set<number>();
+  for (const t of grid.stresses ?? []) {
+    const k = toTick(t);
+    if (k > 0 && k < ticks && t > intro + 0.4 && t < total - 0.4) {
+      strong.add(k);
+      times[k] = t;
+    }
+  }
+  for (const phrase of grid.phrases ?? []) {
+    const keys = phrase.map(toTick);
+    if (keys.length < 2 || keys.length >= weights.length ||
+        !phrase.every((t,i) => t > intro + 0.5 && t < total - 0.5 &&
+          keys[i] > 0 && keys[i] < ticks && (!i || (keys[i] > keys[i-1] && t - phrase[i-1] >= 0.5)))) continue;
+    const first = keys[0], last = keys[keys.length - 1];
+    if ([...locked].some(n => first <= n && n <= last) || blocked.has(first)) continue;
+    for (let k = first; k <= last; k++) blocked.add(k);
+    keys.forEach((k,i) => { times[k] = phrase[i]; locked.add(k); blocked.delete(k); });
+  }
+  const barrier = new Int32Array(ticks + 1);
+  for (let k = 1; k <= ticks; k++) barrier[k] = locked.has(k - 1) ? k - 1 : barrier[k - 1];
   const sum = weights.reduce((a,b) => a + b, 0);
   const previous: Int32Array[] = [];
   const hits = new Set(accents);
@@ -89,13 +118,15 @@ function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: numb
     const last = i === weights.length - 1;
     const latest = ticks - (weights.length - 1 - i);
     for (let stop = last ? ticks : i + 1; stop <= latest; stop++) {
+      if (blocked.has(stop)) continue;
       const beat = pickup + stop / divisions;
-      const accent = hits.has(beat) ? 14 : (beat - (grid.lift ?? 0)) % 4 === 0 ? 0.32 : Number.isInteger(beat) ? 0.14 : 0;
+      const accent = hits.has(beat) ? 14 : strong.has(stop) ? 6 : (beat - (grid.lift ?? 0)) % 4 === 0 ? 0.32 : Number.isInteger(beat) ? 0.14 : 0;
       const penalty = 0.10 * ((stop - ideal) / divisions) ** 2 - accent;
-      for (let j = Math.max(i, stop - Math.ceil(span + 6 * divisions)); j < stop; j++) {
+      for (let j = Math.max(i, barrier[stop], stop - Math.ceil(span + 6 * divisions)); j < stop; j++) {
         // An accent can move a boundary, but shouldn't cause a flash
         // frame or stretch a single moment to fill the whole phrase.
-        const hold = (stop - j) * period / divisions;
+        const hold = times[stop] - times[j];
+        if (hold <= 0 || (hold < 0.55 && (locked.has(stop) || locked.has(j)))) continue;
         const pacing = long && weights.length > 8
           ? 30 * Math.max(0, Math.min(1.35, weights[i]) - hold) ** 2 +
             6 * Math.max(0, hold - Math.max(2.5, weights[i] * 2)) ** 2 : 0;
@@ -106,10 +137,15 @@ function timedEnds(weights: number[], total: number, grid: BeatGrid, intro: numb
     costs = next;
     previous.push(path);
   }
-  if (!Number.isFinite(costs[ticks])) return;
+  if (!Number.isFinite(costs[ticks])) {
+    // A sparse edit or a strip of many landscapes may lack enough shots.
+    // Relax the phrase rather than duplicating a frame or dropping a clip.
+    if (locked.size) return timedEnds(weights, total, { ...grid, phrases: undefined }, intro, long);
+    return;
+  }
   const ends = Array<number>(weights.length);
   for (let i = ends.length - 1, stop = ticks; i >= 0; i--) {
-    ends[i] = i === ends.length - 1 ? total : offset + (pickup + stop / divisions) * period;
+    ends[i] = times[stop];
     stop = previous[i][stop];
   }
   return ends;
@@ -156,7 +192,7 @@ export function planRecap(shots: Shot[], tall: boolean, total: number, grid?: Be
   // Let the closing vocal ring out on one shot when a producer marks a
   // short outro. Ignore markers beyond an intentionally shortened export.
   const last = grid?.accents.at(-1);
-  const tail = grid && last !== undefined ? grid.offset + grid.period * last : 0;
+  const tail = grid?.release ?? (grid && last !== undefined ? grid.offset + grid.period * last : 0);
   const outro = reveal && total - tail >= 2 && total - tail <= 4;
   const interlude = tall && grid && reveal ? landscapeBreak(shots, grid, intro, outro ? tail : total, total) : undefined;
   const groups = interlude?.groups ?? groupShots(shots, tall, reveal);
@@ -167,6 +203,8 @@ export function planRecap(shots: Shot[], tall: boolean, total: number, grid?: Be
   const fallback = timed ? [] : filmTimeline(shots.length, total, 0, shots.map(s => s.asset.kind === 'video'));
   let cursor = 0, start = 0, previous = 0, change = -3;
   const ends = timed ?? groups.map(group => fallback[(cursor += group.length) - 1].end);
+  const vocalCuts = new Set(grid?.phrases?.flat());
+  const stresses = new Set(grid?.stresses);
   let effectIndex = 0;
   return groups.map((indices, i) => {
     const end = ends[i];
@@ -175,7 +213,10 @@ export function planRecap(shots: Shot[], tall: boolean, total: number, grid?: Be
     const barBeat = onset - (grid?.lift ?? 0);
     const span = Math.min(previous, end - start);
     let effect: Effect = 'cut';
-    if (i && grid?.lift && Math.abs(barBeat) < 0.01) {
+    if (i && vocalCuts.has(start)) {
+      // Let the consonant lead into a clean picture change on the vowel.
+      change = i;
+    } else if (i && grid?.lift && Math.abs(barBeat) < 0.01) {
       // Let the next scene appear gradually, reaching half opacity on the lift.
       effect = 'dissolve';
       change = i;
@@ -184,8 +225,9 @@ export function planRecap(shots: Shot[], tall: boolean, total: number, grid?: Be
       if (i === groups.length - 1) effect = 'zoom';
       change = i;
     }
-    const transition = effect === 'dissolve' ? Math.min(span * 0.8, (grid?.period ?? 0.5) * 1.5, 0.75)
+    let transition = effect === 'dissolve' ? Math.min(span * 0.8, (grid?.period ?? 0.5) * 1.5, 0.75)
       : effect === 'cut' ? 0 : Math.min(span * 0.40, (grid?.period ?? 0.5) * 0.55, 0.29);
+    if (stresses.has(start)) transition = Math.min(transition, 0.16);
     const scene = { indices, start, end, effect, transition, intro: !i ? Math.min(intro, end * 0.94) : 0 };
     previous = end - start;
     start = end;

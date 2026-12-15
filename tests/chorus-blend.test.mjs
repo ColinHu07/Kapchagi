@@ -85,8 +85,8 @@ test('recap keeps the original through verse two and crossfades to the last voca
   src.fill(-0.4,175*rate);
   const {buffer,duration,grid}=fullRecording([src],rate,finalChorus,true);
   assert.equal(duration,134);
-  assert.equal(grid.lift,151);
-  assert.ok(grid.accents.at(-1)*grid.period+grid.offset>131);
+  assert.equal(grid.lift,153);
+  assert.ok(Math.abs(grid.release-130.34)<0.01);
   const wav=new DataView(buffer);
   const sample=i=>wav.getInt16(44+2*i,true)/32767;
   assert.ok(sample(16*8)>0.19);

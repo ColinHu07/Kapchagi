@@ -9,6 +9,14 @@ import { cueClip, openAssetMedia, storedMedia } from './media-store';
 export type BrowserFilm = { url: string; extension: string; duration: number; blob: Blob };
 
 const FPS = 30;
+// On 44.1 kHz MP4 exports the recorder can retain the AAC encoder's
+// 2112-sample lead-in even when an embedded browser reports a Chromium
+// user agent. Keep this out of the musical cues and WebM playback.
+export function recordingDelay(mime: string, rate: number, webkit: boolean, safari: boolean) {
+  if (!mime.startsWith('video/mp4') || !rate || (!webkit && rate !== 44100)) return 0;
+  return 2112 / rate + (webkit ? (safari ? 2 : 1) / FPS : 0);
+}
+
 type Scene = RecapScene & {
   beat: StoryBeat;
   asset: LocalAssetManifest;
@@ -262,14 +270,10 @@ export async function renderBrowserFilm(options: {
     draw(scenes[0], 0);
     let active = -1;
     recorder.start(250);
-    // WebKit records the AAC encoder's 2112 priming samples on the audio
-    // timeline. Embedded WebKit can omit the Safari vendor string. Safari's
-    // canvas also runs one paint ahead of the recording clock.
     const safari = globalThis.navigator?.vendor === 'Apple Computer, Inc.';
     const webkit = safari || 'webkitConvertPointFromNodeToPage' in window ||
       /AppleWebKit/.test(globalThis.navigator?.userAgent ?? '') && !/Chrome|Chromium|Edg\//.test(globalThis.navigator?.userAgent ?? '');
-    const visualDelay = mimeType.startsWith('video/mp4') && webkit
-      ? 2112 / context.sampleRate + (safari ? 1 / FPS : 0) : 0;
+    const visualDelay = recordingDelay(mimeType, context.sampleRate, webkit, safari);
     const audioStart = context.currentTime;
     musicGain.gain.setValueAtTime(0, audioStart);
     const level = options.allowClipAudio === false ? 0.94 : 0.74;

@@ -3,6 +3,11 @@ export interface BeatGrid {
   offset: number;
   accents: number[];
   lift?: number;
+  // Exact times on the decoded soundtrack. A phrase asks for consecutive
+  // cuts on its syllables, while stresses only guide a nearby cut.
+  phrases?: number[][];
+  stresses?: number[];
+  release?: number;
 }
 
 // A pre-edited soundtrack may carry its producer's cue sheet. Only read

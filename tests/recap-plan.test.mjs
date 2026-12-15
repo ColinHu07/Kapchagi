@@ -173,3 +173,41 @@ test('dense recap shows every pick and holds on the last sung line',()=>{
     assert.ok(plan.every(s=>s.end-s.start>0.45));
   }
 });
+
+test('both chorus runs hit the measured vowel attacks consecutively while preserving every highlight',async()=>{
+  const {recapGrid}=await import('../app/lib/chorus-blend.ts');
+  const g=recapGrid();
+  for(const n of [34,55,72,89,110]) for(const tall of [false,true]) for(const mode of ['mixed','wide','clips','strip']){
+    const shots=makeShots(n);
+    shots.forEach(({asset},i)=>{
+      asset.durationMs=8000;
+      if(mode==='wide') Object.assign(asset,{width:1600,kind:'image'});
+      if(mode==='clips') asset.kind='video';
+      if(mode==='strip') Object.assign(asset,{width:i>=4&&i<=8?1600:900,kind:'image'});
+    });
+    const plan=planRecap(shots,tall,134,g);
+    assert.deepEqual(plan.flatMap(s=>s.indices).sort((a,b)=>a-b),shots.map((_,i)=>i));
+    assert.equal(plan.at(-1).end,134);
+    assert.equal(plan.at(-1).start,g.release);
+    assert.ok(plan.every(s=>s.end-s.start>0.24 && s.transition<s.end-s.start));
+    if (plan.length<30) continue;
+    assert.ok(plan.some(s=>s.start===g.offset+g.lift*g.period));
+    for(const phrase of g.phrases) {
+      const index=plan.findIndex(s=>s.start===phrase[0]);
+      assert.ok(index>0,JSON.stringify({n,tall,mode,phrase}));
+      assert.deepEqual(plan.slice(index,index+phrase.length).map(s=>s.start),phrase);
+      assert.ok(plan.slice(index,index+phrase.length).every(s=>s.effect==='cut'&&s.transition===0));
+    }
+  }
+});
+
+test('truncated or malformed vocal runs cannot generate spurious microcuts',async()=>{
+  const {recapGrid}=await import('../app/lib/chorus-blend.ts');
+  const g=recapGrid();
+  g.phrases.push([5.125,5.129],[NaN,7],[20,18],[24,40]);
+  for(const duration of [30,57,60,90,120]){
+    const scenes=planRecap(makeShots(35),true,duration,g);
+    assert.equal(scenes.at(-1).end,duration);
+    assert.ok(scenes.every(s=>s.start>=0&&s.end>s.start+0.2));
+  }
+});

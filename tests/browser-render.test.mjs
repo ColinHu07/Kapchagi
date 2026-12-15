@@ -196,3 +196,11 @@ for (const [seconds,count,clips] of [[134,110,37],[209,171,57]]) {
     assert.equal(stats.closed,1);
   });
 }
+
+test('44.1 kHz MP4 compensates for AAC priming even with an embedded browser agent',async()=>{
+  const {recordingDelay}=await import('../app/lib/browser-render.ts');
+  assert.equal(recordingDelay('video/mp4;codecs=avc1.42001E,mp4a.40.2',44100,false,false),2112/44100);
+  assert.equal(recordingDelay('video/webm',44100,true,true),0);
+  assert.equal(recordingDelay('video/mp4',48000,false,false),0);
+  assert.ok(recordingDelay('video/mp4',48000,true,true)>2112/48000);
+});

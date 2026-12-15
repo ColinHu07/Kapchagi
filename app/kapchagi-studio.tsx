@@ -15,7 +15,7 @@ import { analyzeVisuals, needsClipReview, refreshSavedVisuals } from './lib/visu
 import { emptyImportReport, newestCapture, importCountText, type ImportReport } from './lib/import-report';
 import { importJob } from './lib/google-import-store';
 import { cueClip, openAssetMedia, editorPreview, saveMedia, makeThumbnail, restoreThumbnails, storedMedia } from './lib/media-store';
-import { prepareRecording, cueForRecording } from './lib/chorus-blend';
+import { prepareRecording, cueForRecording, isRecapEdit, recapGrid } from './lib/chorus-blend';
 import { embeddedGrid, type BeatGrid } from './lib/beat-grid';
 import { planRecap, recapDuration } from './lib/recap-plan';
 import { VISUAL_VERSION } from './lib/visual-model';
@@ -403,7 +403,8 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
     const controller = new AbortController();
     aborter.current = controller;
     try {
-      const grid = embeddedGrid(await file.slice(0, 65536).arrayBuffer());
+      const edited = await isRecapEdit(file);
+      const grid = edited ? recapGrid() : embeddedGrid(await file.slice(0, 65536).arrayBuffer());
       const cue = await cueForRecording(file);
       const edit = cue && await prepareRecording(file, cue);
       if (controller.signal.aborted) return;
@@ -411,13 +412,14 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       const blend = edit && { url: remember(URL.createObjectURL(edit.blend.file)), grid: edit.blend.grid, duration: edit.blend.duration };
       const full = edit?.full;
       const recap = edit && { url: remember(URL.createObjectURL(edit.recap.file)), grid: edit.recap.grid, duration: edit.recap.duration };
-      if (recap) {
-        changeLength(recap.duration);
+      const duration = edited ? 134 : full?.duration;
+      if (recap || edited) {
+        changeLength(recap?.duration ?? 134);
         setSkipScreens(true);
       } else if (seconds > 90) changeLength(60);
-      setUseBlend(true); setFinishSong(true); setSongLength(recap?.duration ?? Infinity);
+      setUseBlend(true); setFinishSong(true); setSongLength(recap?.duration ?? duration ?? Infinity);
       setAllowClipAudio(false);
-      setTrack({ grid: full?.grid ?? grid, duration: full?.duration, blend, recap, name: file.name.replace(/\.[^.]+$/, ''), url: remember(URL.createObjectURL(full?.file ?? file)), builtin: false });
+      setTrack({ grid: full?.grid ?? grid, duration, blend, recap, name: file.name.replace(/\.[^.]+$/, ''), url: remember(URL.createObjectURL(full?.file ?? file)), builtin: false });
     } catch {
       setNotice('Could not prepare the music. Try choosing the original MP3 again.');
     } finally {

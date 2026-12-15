@@ -25,6 +25,41 @@ export async function cueForRecording(file: Blob): Promise<ChorusCue | undefined
   if (id === 'e328321f8fa8190be9637e910b0d345215a5a9c4ba51d9923bdfbdb5e51f9a33') return finalChorus;
 }
 
+// The piano and first chorus push ahead of the drums. These are measured
+// attacks in the approved mix, not beat numbers or positions in the movie.
+export function recapGrid(start = 2.340204081632653): BeatGrid {
+  const shift = 2.340204081632653 - start;
+  const period = 60 / finalChorus.bpm;
+  const anchor = finalChorus.chorusStart - start;
+  const finalBeat = Math.floor(anchor / period);
+  const at = (t: number) => t + shift;
+  return {
+    period, offset: anchor - finalBeat * period, lift: finalBeat - 216,
+    accents: [8, ...[-224, -216, -200, -184, -168, -152, -120].map(n => finalBeat + n)],
+    phrases: [
+      [56.74, 57.69, 58.61].map(at),
+      [120.59, 121.52, 122.46].map(at),
+    ],
+    stresses: [
+      5.205, 7.534, 11.357, 15.145, 18.901, 22.694, 26.477, 30.229, 34.046, 37.799,
+      38.81, 39.73, 41.606, 45.40, 49.14, 52.81, 53.91, 54.82, 55.78,
+      60.46, 61.36, 62.29, 64.23, 66.47, 68.028,
+      75.56, 83.06, 90.56, 98.06, 101.81, 102.75, 103.69, 105.58, 109.29, 113.06,
+      117.75, 118.68, 119.64, 124.29, 125.22, 126.16, 128.04,
+    ].map(at),
+    release: at(130.34),
+  };
+}
+
+// Reopening the standalone edit must produce the same timing as loading
+// the source recording. Don't apply this arrangement to an unrelated MP3.
+export async function isRecapEdit(file: Blob) {
+  if (file.size !== 4290115 || !globalThis.crypto?.subtle) return false;
+  const bytes = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('') ===
+    '03e247f77162f6a971fd8a74563115d856aa383322081f98864cdf7af60a6c7d';
+}
+
 function ease(t: number) {
   return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 }
@@ -78,13 +113,10 @@ export function fullRecording(channels: Float32Array[], rate: number, cue: Choru
   }
   const anchor = cue.chorusStart - start / rate;
   const finalBeat = Math.floor(anchor / period);
-  const grid: BeatGrid = {
+  const grid: BeatGrid = ending ? recapGrid(start / rate) : {
     period, offset: anchor - finalBeat * period,
     lift: finalBeat - 218,
-    accents: [8, ...(ending
-      ? [-288, -224, -218, -152, -120, -92, -88]
-      : [-288, -224, -218, -154, -90, -42, 0, 32, 60, 64, 69]
-    ).map(n => finalBeat + n)],
+    accents: [8, ...[-288, -224, -218, -154, -90, -42, 0, 32, 60, 64, 69].map(n => finalBeat + n)],
   };
   const { buffer, wav } = pcmWave(frames, channels.length, rate);
   // Use a single gain for the entire master, including inter-sample peaks
