@@ -13,7 +13,7 @@ export default function GooglePhotosConnection() {
     started.current ||= (async () => {
       if (query.get('google') === 'cancelled') throw new Error('Google sign-in was cancelled. Return to your scrapbook to try again.');
       if (query.get('google') === 'error') throw new Error('Google sign-in did not finish. Return to your scrapbook to try again.');
-      return preparePicker(flow, localStorage);
+      return preparePicker(flow, localStorage, undefined, query.get('google') === 'connected');
     })();
     void started.current.then(url => { if (active) location.replace(url); }).catch(cause => {
       if (!active) return;
@@ -24,5 +24,5 @@ export default function GooglePhotosConnection() {
     return () => { active = false; };
   }, []);
 
-  return <div className="kapchagi"><header className="site-header"><a className="wordmark" href="/">KAPCHAGI</a></header><main className="google-connection"><h1>Google Photos</h1><p role="status">{error || 'Opening Google Photos…'}</p>{error ? <a className="button primary" href="/" onClick={event => { if (window.opener) { event.preventDefault(); window.close(); } }}>Return to scrapbook</a> : <><p className="small-note">Choose your photos, tap Done, then return to your scrapbook tab.</p><noscript><p>Enable JavaScript in your browser to connect Google Photos.</p></noscript></>}</main></div>;
+  return <div className="kapchagi"><header className="site-header"><a className="wordmark" href="/">KAPCHAGI</a></header><main className="google-connection"><h1>Google Photos</h1><p role="status">{error || 'Opening Google Photos…'}</p>{error ? <a className="button primary" href="/" onClick={event => { if (window.opener) { event.preventDefault(); window.close(); } }}>Return to scrapbook</a> : <><p className="small-note">Tap Done once, then switch back to the Kapchagi tab.</p><noscript><p>Enable JavaScript in your browser to connect Google Photos.</p></noscript></>}</main></div>;
 }

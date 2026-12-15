@@ -40,7 +40,14 @@ export async function tokenExchange(params: URLSearchParams) {
   params.set('client_id', c.clientId); params.set('client_secret', c.clientSecret);
   const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: params, signal: AbortSignal.timeout(15000) });
   const data = await response.json() as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string };
-  if (!response.ok || !data.access_token) throw new GooglePhotoError('google_reconnect', 'Your Google connection expired. Please connect again.', 401);
+  if (!response.ok || !data.access_token) {
+    // Only a rejected grant invalidates the saved connection. Rate limits and
+    // provider failures must not delete the user's refresh token.
+    if (data.error === 'invalid_grant' && params.get('grant_type') === 'refresh_token') {
+      throw new GooglePhotoError('google_reconnect', 'Your Google connection expired. Please connect again.', 401);
+    }
+    throw new GooglePhotoError('google_unavailable', 'Google could not verify the connection. Try again in a moment.', 502);
+  }
   if (data.scope && !data.scope.split(' ').includes(GOOGLE_SCOPE)) throw new GooglePhotoError('scope_required', 'Allow access to the photos you select to continue.', 403);
   return { access_token: data.access_token, refresh_token: data.refresh_token, expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000, scope: data.scope || GOOGLE_SCOPE };
 }

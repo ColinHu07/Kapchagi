@@ -33,7 +33,7 @@ test('picker requests run in the deployed Worker runtime and never forward crede
   const create = () => mf.dispatchFetch('https://kapchagi.test/api/google-photos/sessions',{method:'POST',headers:{origin:'https://kapchagi.test','oai-authenticated-user-id':'alice'}});
   const response = await create();
   assert.equal(response.status,200,await response.clone().text());
-  assert.ok((await response.json()).pickerUri.endsWith('/autoclose'));
+  assert.equal((await response.json()).pickerUri,'https://photos.google.com/picker/test');
   redirect = true;
   assert.equal((await create()).status,502);
   assert.equal(requests,2,'A redirect must not send the bearer token to another host');

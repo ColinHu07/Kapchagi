@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkpointDue, runRecapWork } from '../app/lib/recap-work.ts';
+import { checkpointDue, runRecapWork, waitForEditor } from '../app/lib/recap-work.ts';
 
 test('a second tab does not start or enqueue a competing media job', async () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -31,4 +31,24 @@ test('fast scans batch checkpoints, slow scans save on elapsed time', () => {
   assert.equal(checkpointDue(1, 15000), true);
   assert.equal(checkpointDue(47, 10000), false);
   assert.equal(checkpointDue(48, 10000), true);
+});
+
+test('picker confirmation delays analysis until Kapchagi is visible and allows cancellation', async () => {
+  const page = Object.assign(new EventTarget(), { hidden: true });
+  const controller = new AbortController();
+  let scans = 0;
+  const ready = waitForEditor(controller.signal, page).then(() => scans++);
+  page.dispatchEvent(new Event('visibilitychange'));
+  await Promise.resolve();
+  assert.equal(scans, 0);
+  page.hidden = false;
+  page.dispatchEvent(new Event('visibilitychange'));
+  await ready;
+  assert.equal(scans, 1);
+  await waitForEditor(controller.signal, page);
+  page.hidden = true;
+  const pending = waitForEditor(controller.signal, page);
+  controller.abort();
+  await assert.rejects(pending, {name:'AbortError'});
+  await assert.rejects(waitForEditor(controller.signal, page), {name:'AbortError'});
 });

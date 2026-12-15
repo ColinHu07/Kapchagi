@@ -26,7 +26,7 @@ type ImportOptions = {
 };
 export async function pickGooglePhotos(options: ImportOptions & { flow: string; popup: Window | null; picker: (url: string) => void }) {
   let session: Picker | null = null;
-  let savedJob = false;
+  let savedJob = false, submitted = false;
   const { signal, popup, flow } = options;
   try {
     options.progress('Choose photos in Google Photos', 0);
@@ -51,6 +51,7 @@ export async function pickGooglePhotos(options: ImportOptions & { flow: string; 
       ready = state.mediaItemsSet;
       if (state.pollingConfig?.pollInterval) interval = Math.max(1000, parseFloat(state.pollingConfig.pollInterval) * 1000);
     }
+    submitted = true;
     options.picker(''); options.progress('Reading your selection', 0);
     const job = await listSelection(session.id, session.expireTime, signal);
     if (!job.items.length) throw new Error(`None of the ${job.report.selected} selected files were supported 2026 photos or videos. Check the dates and try again.`);
@@ -59,7 +60,7 @@ export async function pickGooglePhotos(options: ImportOptions & { flow: string; 
   } finally {
     options.picker('');
     localStorage.removeItem(flowKey(flow));
-    try { if (popup && !popup.closed) popup.close(); } catch { /* Google may isolate the picker window. */ }
+    try { if (!submitted && popup && !popup.closed) popup.close(); } catch { /* Google may isolate the picker window. */ }
     if (session && !savedJob) await fetch(`/api/google-photos/sessions/${session.id}`, { method: 'DELETE', signal: AbortSignal.timeout(10000) }).catch(() => undefined);
   }
 }

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { X, Plus, Play, Pause, Check, ChevronDown, ImagePlus, FolderOpen, LoaderCircle } from 'lucide-react';
-import { checkpointDue, runRecapWork } from './lib/recap-work';
+import { checkpointDue, runRecapWork, waitForEditor } from './lib/recap-work';
 import { useVisibleMedia } from './use-visible-media';
 import { YearHero } from './year-hero';
 import { createStoryProject, likelyScreenCapture, SELECTION_VERSION } from './lib/story-engine';
@@ -296,7 +296,9 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       const missing = restored.filter(asset => !asset.previewUrl).length;
       const job = await importJob('read');
       setPendingImport(importIsCurrent(job));
-      if (missing) setNotice(`Your edit is restored. ${missing} older imports need their originals selected once more.`);
+      if (importIsCurrent(job) && job?.report.pending) {
+        setNotice(`Google sent ${job.report.selected} items. Resume import to finish the remaining ${job.report.pending}.`);
+      } else if (missing) setNotice(`Your edit is restored. ${missing} older imports need their originals selected once more.`);
       else if (saved.project.selectionVersion !== SELECTION_VERSION) {
         setNotice(restored.some(asset => asset.visual?.version !== VISUAL_VERSION || asset.visual.provisional)
           ? 'Your edits are here. Choose Find highlights to finish checking your photos.'
@@ -308,6 +310,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
   async function runGoogleImport(flow?: string, popup?: Window | null) {
     const controller = new AbortController(); aborter.current = controller;
     setNotice(''); setBusy(flow ? 'Connecting Google Photos' : 'Resuming import'); setProgress(0);
+    let pickerStarted = false;
     let workingAssets = assets;
     let workingProject = project ?? makeProject([]);
     const work = async () => {
@@ -341,16 +344,21 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
           setAssets(workingAssets); setProject(workingProject); setDialog(null); setPickerUrl(''); setPendingImport(true); invalidate();
         },
       };
+      pickerStarted = !!flow;
       const report = flow ? await pickGooglePhotos({ ...options, flow, popup: popup ?? null, picker: setPickerUrl }) : await resumeGoogleImport(options);
       setGoogleConnected(true); setPendingImport(!!report.failed.length);
       workingProject = { ...workingProject, importReport: report };
-      if (workingAssets.length) await findHighlights(workingAssets, controller, workingProject);
-      else setNotice('No photos could be imported. Open Import details to see why, then retry.');
+      if (workingAssets.length) {
+        await waitForEditor(controller.signal);
+        await findHighlights(workingAssets, controller, workingProject);
+      } else setNotice('No photos could be imported. Open Import details to see why, then retry.');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
     try { await runRecapWork(work); }
     catch(error) {
-      if (popup && !popup.closed) popup.close();
+      // pickGooglePhotos owns the popup once it opens. Preserve the
+      // confirmation page if the transfer is interrupted after submission.
+      if (popup && !popup.closed && !pickerStarted) popup.close();
       const job = await importJob('read').catch(() => undefined);
       setPendingImport(importIsCurrent(job));
       setNotice(controller.signal.aborted ? 'Paused. Downloaded photos are saved; resume the import when you’re ready.' : error instanceof Error ? error.message : 'Google Photos could not finish. Please retry.');
@@ -546,7 +554,7 @@ export function KapchagiStudio({ user }: { user: UserSummary }) {
       {busy && busy !== 'Creating your recap' && <div className="import-progress" role="status"><LoaderCircle className="spin" size={20}/><span>{busy}{busy === 'Reading photos' ? ` · ${progress}%` : ''}</span>{scanning ? <button className="underlined" onClick={() => aborter.current?.abort()}>Pause</button> : busy !== 'Opening draft' && <button className="icon-button" aria-label="Cancel photo import" onClick={() => aborter.current?.abort()}><X size={20}/></button>}</div>}
     </main>
     <footer className="site-footer"><span>kapchagi © 2026</span></footer>
-    {dialog === 'photos' && <Modal title="Your photos" onClose={() => { if (busy) aborter.current?.abort(); setDialog(null); }}><p className="modal-intro">January 1, 2026 to your latest photo. You can add more months in separate selections.</p><div className="source-choices"><button disabled={!!busy} onClick={() => fileInput.current?.click()}><ImagePlus size={23}/><span>This device</span><Plus size={18}/></button><button disabled={!!busy} onClick={() => void connectGoogle()}><GoogleMark/><span>Google Photos</span><Plus size={18}/></button><button className="folder-choice" disabled={!!busy} onClick={() => folderInput.current?.click()}><FolderOpen size={23}/><span>A folder / Google Takeout</span><Plus size={18}/></button></div><p className="small-note">Kapchagi checks filenames, screen sizes and image content for screenshots. You can review the picks.</p><p className="small-note">AI picks highlights on your device. The first run downloads a photo model (about 90 MB).</p>{pickerUrl && <div className="google-picking" role="status"><p>{busy}</p><a className="button primary" href={pickerUrl} target="_blank" rel="noreferrer">Open Google Photos</a><p className="small-note">Search for 2026. On a computer, click the first photo and Shift-click the last to select a range (up to 2,000 at a time). Tap Done and return here; AI will pick the highlights.</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{busy && !pickerUrl && <div className="google-picking" role="status"><p>{busy} · {progress}%</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{googleConnected && !busy && <button className="underlined disconnect-google" onClick={() => void disconnectGoogle()}>Disconnect Google Photos</button>}{!user && <a className="underlined sign-in" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>}{notice && <p className="inline-notice" role="status">{notice}</p>}</Modal>}
+    {dialog === 'photos' && <Modal title="Your photos" onClose={() => { if (busy) aborter.current?.abort(); setDialog(null); }}><p className="modal-intro">January 1, 2026 to your latest photo. You can add more months in separate selections.</p><div className="source-choices"><button disabled={!!busy} onClick={() => fileInput.current?.click()}><ImagePlus size={23}/><span>This device</span><Plus size={18}/></button><button disabled={!!busy} onClick={() => void connectGoogle()}><GoogleMark/><span>Google Photos</span><Plus size={18}/></button><button className="folder-choice" disabled={!!busy} onClick={() => folderInput.current?.click()}><FolderOpen size={23}/><span>A folder / Google Takeout</span><Plus size={18}/></button></div><p className="small-note">Kapchagi checks filenames, screen sizes and image content for screenshots. You can review the picks.</p><p className="small-note">AI picks highlights on your device. The first run downloads a photo model (about 90 MB).</p>{pickerUrl && <div className="google-picking" role="status"><p>{busy}</p><a className="button primary" href={pickerUrl} target="_blank" rel="noreferrer">Open Google Photos</a><p className="small-note">Search for 2026. On a computer, click the first photo and Shift-click the last to select a range (up to 2,000 at a time). Tap Done once, then switch back to Kapchagi.</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{busy && !pickerUrl && <div className="google-picking" role="status"><p>{busy} · {progress}%</p><button className="underlined" onClick={() => aborter.current?.abort()}>Cancel</button></div>}{googleConnected && !busy && <button className="underlined disconnect-google" onClick={() => void disconnectGoogle()}>Disconnect Google Photos</button>}{!user && <a className="underlined sign-in" href="/signin-with-chatgpt?return_to=%2F">Sign in with ChatGPT</a>}{notice && <p className="inline-notice" role="status">{notice}</p>}</Modal>}
     {dialog === 'review' && project && <Modal title={reviewMonth === null ? 'Your moments' : coverage.rows[reviewMonth].name + ' 2026'} onClose={() => setDialog(null)}>
       <p className="modal-intro">{reviewMonth === null ? project.beats.length : coverage.rows[reviewMonth].highlights} {reviewMonth === null ? 'selected' : 'in video'} from {reviewAssets.length}. Tap to add or remove.</p>
       {reviewMonth !== null && <button className="underlined" onClick={() => review()}>All months</button>}

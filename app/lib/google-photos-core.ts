@@ -23,7 +23,9 @@ export function validateMediaUrl(value: string) {
 export function validatePickerUrl(value: string) {
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.hostname !== 'photos.google.com' || url.port || url.username || url.password) throw new GooglePhotoError('invalid_picker', 'Google returned an unsupported picker address.', 502);
-  return url.href.replace(/\/$/, '') + '/autoclose';
+  // Keep Google's confirmation visible. Auto-closing can reveal an older
+  // picker in Safari instead of returning to the tab running the import.
+  return url.href;
 }
 export function googleItemEligible(item: PickedItem) { return !googleItemSkipReason(item); }
 export function googleItemSkipReason(item: PickedItem): SkipReason | undefined {

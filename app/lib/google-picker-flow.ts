@@ -3,11 +3,19 @@ type FlowState = { createdAt: number } & ({ state: 'waiting' } | { state: 'ready
 type FlowStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const MAX_AGE = 60 * 60 * 1000;
 
+export class PickerRequestError extends Error {
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+  readonly code?: string;
+}
+
 export async function googleJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, { ...init, cache: 'no-store', signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000) });
   if (response.redirected || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Your Kapchagi sign-in expired. Refresh this page and sign in again.');
-  const data = await response.json() as { message?: string };
-  if (!response.ok) throw new Error(data.message || 'Google Photos could not finish. Please try again.');
+  const data = await response.json() as { message?: string; error?: string };
+  if (!response.ok) throw new PickerRequestError(data.message || 'Google Photos could not finish. Please try again.', data.error);
   return data as T;
 }
 export function flowKey(id: string) {
@@ -36,14 +44,26 @@ export function failFlow(storage: FlowStorage, id: string, message: string) {
 // The Google tab performs its own requests. It never depends on an opener
 // staying active on iOS, or surviving Google's cross-origin opener policy.
 // Only an expiring selection handle is shared; tokens remain on the server.
-export async function preparePicker(id: string, storage: FlowStorage, request = googleJson): Promise<string> {
+export async function preparePicker(id: string, storage: FlowStorage, request = googleJson, afterSignIn = false): Promise<string> {
   const saved = readFlow(storage, id);
   if (saved?.state === 'ready' && Date.parse(saved.session.expireTime) > Date.now()) return saved.session.pickerUri;
   startFlow(storage, id);
   const status = await request<{ configured: boolean; connected: boolean }>('/api/google-photos/status');
   if (!status.configured) throw new Error('Google Photos setup is not finished yet. Please try again shortly.');
-  if (!status.connected) return `/api/google-photos/connect?flow=${id}`;
-  const session = await request<Picker>('/api/google-photos/sessions', { method: 'POST' });
+  const signIn = `/api/google-photos/connect?flow=${id}`;
+  if (!status.connected) {
+    if (afterSignIn) throw new Error('Google sign-in could not be verified. Return to Kapchagi and try again.');
+    return signIn;
+  }
+  let session: Picker;
+  try {
+    session = await request<Picker>('/api/google-photos/sessions', { method: 'POST' });
+  } catch (error) {
+    // Status only checks for a saved account. Creating the session is the
+    // first request that refreshes it. Reuse this flow for one sign-in.
+    if (!afterSignIn && error instanceof PickerRequestError && error.code === 'google_reconnect') return signIn;
+    throw error;
+  }
   writeFlow(storage, id, { state: 'ready', session, createdAt: Date.now() });
   return session.pickerUri;
 }

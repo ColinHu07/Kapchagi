@@ -40,14 +40,17 @@ test('built Google integration isolates users and completes the picker flow', as
     return nextResolve(specifier,context);
   }});
   t.after(()=>{hooks.deregister();delete globalThis.kapchagiTestEnv;});
-  let refreshes=0, apiCalls=0, revoked=false;
+  let refreshes=0, apiCalls=0, revoked=false, refreshError;
   const originalFetch=globalThis.fetch;
   globalThis.fetch=async (input, init={}) => {
     const req=new Request(input,init); const url=new URL(req.url);apiCalls++;
     if(url.href==='https://oauth2.googleapis.com/token') {
       const body=new URLSearchParams(await req.text());
       assert.equal(body.get('client_secret'),'test-client-secret');
-      if(body.get('grant_type')==='refresh_token') refreshes++;
+      if(body.get('grant_type')==='refresh_token') {
+        refreshes++;
+        if(refreshError) return Response.json({error:refreshError},{status:refreshError==='invalid_grant'?400:503});
+      }
       else { assert.ok(body.get('code_verifier'));assert.equal(body.get('redirect_uri'),env.GOOGLE_REDIRECT_URI); }
       return Response.json({access_token:'test-access-token',refresh_token:'test-refresh-token',expires_in:3600,scope:GOOGLE_SCOPE});
     }
@@ -84,7 +87,7 @@ test('built Google integration isolates users and completes the picker flow', as
   const stored=sql.prepare('SELECT * FROM google_connections').get();assert.ok(!stored.encrypted_tokens.includes('test-access-token'));
   assert.deepEqual(await(await request('/api/google-photos/status')).json(),{configured:true,connected:true});
   assert.equal((await request('/api/google-photos/sessions',{method:'POST',headers:{origin:'https://evil.test'}})).status,403);
-  const sessionResponse=await request('/api/google-photos/sessions',{method:'POST'});assert.equal(sessionResponse.status,200);const session=await sessionResponse.json();assert.ok(session.pickerUri.endsWith('/autoclose'));
+  const sessionResponse=await request('/api/google-photos/sessions',{method:'POST'});assert.equal(sessionResponse.status,200);const session=await sessionResponse.json();assert.equal(session.pickerUri,'https://photos.google.com/picker/test');
   const count=apiCalls;assert.equal((await request('/api/google-photos/sessions/'+session.id,{user:'bob'})).status,404);assert.equal(apiCalls,count);
   assert.equal((await(await request('/api/google-photos/sessions/'+session.id)).json()).mediaItemsSet,true);
   const page=await(await request('/api/google-photos/sessions/'+session.id+'/media')).json();assert.equal(page.items.length,1);assert.equal(page.skipped,2);assert.equal(page.nextPageToken,'next-page');assert.ok(!JSON.stringify(page).includes('googleusercontent.com'));
@@ -96,7 +99,19 @@ test('built Google integration isolates users and completes the picker flow', as
   assert.notEqual((await request(page.items[0].contentUrl,{user:'bob'})).status,200);
   const media=await request(page.items[0].contentUrl);assert.equal(media.status,200);assert.equal(media.headers.get('cache-control'),'private, no-store');assert.equal((await media.arrayBuffer()).byteLength,4);
   const expired=await seal({access_token:'expired',refresh_token:'test-refresh-token',expiresAt:0,scope:GOOGLE_SCOPE},key,'alice','tokens');sql.prepare('UPDATE google_connections SET encrypted_tokens=? WHERE user_id=?').run(expired,'alice');
-  assert.equal((await request('/api/google-photos/sessions/'+session.id)).status,200);assert.equal(refreshes,1);
+  refreshError='temporarily_unavailable';
+  const busy=await request('/api/google-photos/sessions',{method:'POST'});
+  assert.equal(busy.status,502);
+  assert.equal((await busy.json()).error,'google_unavailable');
+  assert.equal((await(await request('/api/google-photos/status')).json()).connected,true);
+  refreshError=undefined;
+  assert.equal((await request('/api/google-photos/sessions/'+session.id)).status,200);assert.equal(refreshes,2);
   await request('/api/google-photos/sessions/'+session.id,{method:'DELETE'});assert.equal((await request(page.items[0].contentUrl)).status,404);
   await request('/api/google-photos/disconnect',{method:'POST'});assert.equal(revoked,true);assert.deepEqual(await(await request('/api/google-photos/status')).json(),{configured:true,connected:false});
+  sql.prepare('INSERT INTO google_connections (user_id, version, encrypted_tokens, updated_at) VALUES (?, ?, ?, ?)').run('alice','expired',expired,Date.now());
+  refreshError='invalid_grant';
+  const stale=await request('/api/google-photos/sessions',{method:'POST'});
+  assert.equal(stale.status,401);
+  assert.equal((await stale.json()).error,'google_reconnect');
+  assert.equal((await(await request('/api/google-photos/status')).json()).connected,false);
 });
