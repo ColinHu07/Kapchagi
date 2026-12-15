@@ -162,7 +162,7 @@ export async function refreshSavedVisuals(assets: LocalAssetManifest[]) {
     let visual = bank && asset.visual ? rescoreAssessment(asset.visual, bank) : asset.visual;
     // Read one small saved poster at a time, including for movies. Do not
     // reopen the original videos or rerun the model to update a draft.
-    if (visual?.eligible && visual.layoutVersion !== LAYOUT_VERSION && asset.previewIsImage && asset.previewUrl) {
+    if ((visual?.eligible || visual?.supporting) && visual.layoutVersion !== LAYOUT_VERSION && asset.previewIsImage && asset.previewUrl) {
       try {
         const [poster] = await captureFrames({ ...asset, kind: 'image' }, signal);
         visual = checkLayout(visual, frameLayout(poster));
@@ -174,8 +174,17 @@ export async function refreshSavedVisuals(assets: LocalAssetManifest[]) {
   return refreshed;
 }
 
-export async function analyzeVisuals(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void) {
-  const scan = () => scanLibrary(assets, signal, progress, onAsset);
+export function needsClipReview(asset: LocalAssetManifest) {
+  const v = asset.visual;
+  return asset.kind === 'video' && !asset.excluded && !asset.manual && !asset.videoStill
+    && !likelyScreenCapture(asset) && !!(asset.mediaKey || (!asset.previewIsImage && asset.previewUrl))
+    && (!asset.durationMs || asset.durationMs >= 1800)
+    && v?.version === VISUAL_VERSION && !v.eligible && !v.supporting && !v.duplicateOf
+    && !v.provisional && !v.checkedAlternates && !['promo', 'document', 'unavailable'].includes(v.reason);
+}
+
+export async function analyzeVisuals(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void, revisitClips = false) {
+  const scan = () => scanLibrary(assets, signal, progress, onAsset, revisitClips);
   if (!navigator.locks) return scan();
   return navigator.locks.request('kapchagi-visual-analysis', { ifAvailable: true }, async lock => {
     if (!lock) throw new Error('Another tab is already finding highlights.');
@@ -183,7 +192,7 @@ export async function analyzeVisuals(assets: LocalAssetManifest[], signal: Abort
   });
 }
 
-async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void) {
+async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, progress: Progress, onAsset: (asset: LocalAssetManifest) => void, revisitClips = false) {
   let worker: Worker | undefined;
   let bank: VisualBank | undefined;
 
@@ -204,7 +213,7 @@ async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, pr
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort(); else worker!.postMessage(message, transfer);
   });
-  const ordered = scanOrder(assets);
+  const ordered = scanOrder(revisitClips ? assets.filter(needsClipReview) : assets);
   const representatives = new Map<string, LocalAssetManifest>();
   const ids = new Set(assets.map(a => a.id));
   let db: Promise<IDBDatabase | undefined> | undefined;
@@ -244,13 +253,13 @@ async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, pr
     return checkLayout(compact(assessment), layout);
   };
 
-  const score = async (asset: LocalAssetManifest, status: string): Promise<VisualAssessment> => {
+  const score = async (asset: LocalAssetManifest, status: string, revisit = false): Promise<VisualAssessment> => {
     if (asset.videoStill) return rejected('unclear', 'Still frame only');
     if (likelyScreenCapture(asset)) return rejected('document', 'Screen capture');
     // As on iPhone, look at the small saved poster first, even for movies.
     // The preview player and exporter still read the original video.
     let poster: ImageData | undefined;
-    if (asset.previewIsImage && asset.previewUrl) {
+    if (!revisit && asset.previewIsImage && asset.previewUrl) {
       try { [poster] = await captureFrames({ ...asset, kind: 'image' }, signal); }
       catch { check(); }
     }
@@ -264,7 +273,8 @@ async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, pr
 
     // A blank or ground-only midpoint shouldn't hide a good clip. Only open
     // these originals, and use at most one inference on a usable alternate.
-    const positions = clipPositions.filter(f => !poster || f !== fraction);
+    const positions = revisit ? [0.2, 0.8].filter(f => f !== fraction)
+      : clipPositions.filter(f => !poster || f !== fraction);
     let images: ImageData[];
     try {
       const media = await openAssetMedia(asset);
@@ -272,10 +282,17 @@ async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, pr
       finally { media.release(); }
     } catch { check(); return rejected('unavailable', 'Could not open'); }
     if (asset.kind === 'image') return assess(images[0], asset, status);
-    const index = images.findIndex(image => usableFrame(image.data) && !frameLayout(image).lawn);
-    if (index === -1) return rejected('unclear', 'No clear frame');
+    // One movie is open at a time. A deeper pass only replaces a
+    // rejected poster with a frame that qualifies on its own.
+    let index = -1;
+    let visual: VisualAssessment | undefined;
+    for (let i = 0; i < images.length; i++) {
+      if (!usableFrame(images[i].data) || frameLayout(images[i]).lawn) continue;
+      const result = await assess(images[i], asset, status, true);
+      if (!revisit || result.eligible) { index = i; visual = result; break; }
+    }
+    if (!visual) return revisit ? asset.visual! : rejected('unclear', 'No clear frame');
     const image = images[index];
-    const visual = await assess(image, asset, status, true);
     if (asset.mediaKey && visual.eligible) {
       const canvas = document.createElement('canvas');
       try {
@@ -302,6 +319,17 @@ async function scanLibrary(assets: LocalAssetManifest[], signal: AbortSignal, pr
       check();
       const asset = { ...ordered[index] };
       const visual = asset.visual;
+      if (revisitClips) {
+        const status = `Checking other frames · ${index + 1} of ${ordered.length} clips`;
+        progress(status);
+        const alternate = await score(asset, status, true);
+        check();
+        if (alternate.reason !== 'unavailable') {
+          asset.visual = { ...alternate, checkedAlternates: true };
+          onAsset(asset);
+        }
+        continue;
+      }
       if (!visual || visual.version !== VISUAL_VERSION || visual.provisional || visual.reason === 'unavailable'
         || (visual.duplicateOf && !ids.has(visual.duplicateOf))) {
         const status = `Looking through your photos · ${index + 1} of ${ordered.length}`;

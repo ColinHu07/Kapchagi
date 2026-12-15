@@ -64,33 +64,47 @@ function pcmWave(frames: number, count: number, rate: number) {
 // Keep the music-video recording in order, from the first piano note through
 // the last vocal. Only fade the trailing outdoor sound. Anchor the grid to
 // the final downbeat, so cutting the quiet lead-in moves every cue with it.
-export function fullRecording(channels: Float32Array[], rate: number, cue: ChorusCue) {
-  const duration = 209;
+export function fullRecording(channels: Float32Array[], rate: number, cue: ChorusCue, ending = false) {
+  const duration = ending ? 134 : 209;
+  // The last two choruses share the same performance here. Cross-correlation
+  // puts the matching transient 3.515 ms past the nominal 152-beat shift.
+  // Align both channels to the same sample to avoid a doubled voice.
+  const period = 60 / cue.bpm;
+  const skip = ending ? Math.round((152 * period + 0.003515) * rate) : 0;
   const start = firstFrame(channels, rate, cue.introEnd);
   const frames = Math.round(duration * rate);
-  if (!channels.length || channels.some(src => src.length < start + frames)) {
+  if (!channels.length || channels.some(src => src.length < start + frames + skip)) {
     throw new Error('The full recording is incomplete.');
   }
-  const period = 60 / cue.bpm;
   const anchor = cue.chorusStart - start / rate;
   const finalBeat = Math.floor(anchor / period);
   const grid: BeatGrid = {
     period, offset: anchor - finalBeat * period,
     lift: finalBeat - 218,
-    accents: [8, ...[-288, -224, -218, -154, -90, -42, 0, 32, 60, 64, 69].map(n => finalBeat + n)],
+    accents: [8, ...(ending
+      ? [-288, -224, -218, -152, -120, -92, -88]
+      : [-288, -224, -218, -154, -90, -42, 0, 32, 60, 64, 69]
+    ).map(n => finalBeat + n)],
   };
   const { buffer, wav } = pcmWave(frames, channels.length, rate);
   // Use a single gain for the entire master, including inter-sample peaks
   // that the MP3 decoder can return above unity.
   let peak = 1;
   for (const src of channels) {
-    for (let i = start; i < start + frames; i++) peak = Math.max(peak, Math.abs(src[i]));
+    for (let i = start; i < start + frames + skip; i++) peak = Math.max(peak, Math.abs(src[i]));
   }
   const gain = 0.97 * 32767 / peak;
+  const join = Math.round((cue.chorusStart + 24 * period) * rate) - skip - start;
+  const overlap = Math.round(4 * period * rate);
+  const fade = rate * (ending ? 1.15 : 3);
   for (let i = 0; i < frames; i++) {
-    const level = gain * ease((frames - 1 - i) / (rate * 3));
+    // Complementary gains keep the level steady for correlated audio.
+    const mix = ending ? ease((i - join) / overlap) : 0;
+    const level = gain * ease((frames - 1 - i) / fade);
     for (let c = 0; c < channels.length; c++) {
-      wav.setInt16(44 + (i * channels.length + c) * 2, Math.round(channels[c][start + i] * level), true);
+      const src = channels[c];
+      const value = mix === 0 ? src[start + i] : src[start + i] * (1 - mix) + src[start + i + skip] * mix;
+      wav.setInt16(44 + (i * channels.length + c) * 2, Math.round(value * level), true);
     }
   }
   return { buffer, grid, duration };
@@ -154,6 +168,7 @@ export async function prepareRecording(file: Blob, cue: ChorusCue) {
   const audio = ({buffer, grid, duration}: ReturnType<typeof arrangeChorus>) =>
     ({ file: new Blob([buffer], {type:'audio/wav'}), grid, duration });
   return {
+    recap: audio(fullRecording(channels, song.sampleRate, cue, true)),
     full: audio(fullRecording(channels, song.sampleRate, cue)),
     blend: audio(arrangeChorus(channels, song.sampleRate, cue)),
   };

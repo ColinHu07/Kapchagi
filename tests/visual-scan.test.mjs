@@ -180,3 +180,22 @@ test('old numeric draft features pack without loss and survive a structured clon
   const fresh = classifyImage([3, -4], bank, '', '');
   assert.deepEqual(structuredClone(fresh).embedding, new Int8Array([76, -102]));
 });
+
+test('an optional deeper pass only opens skipped movies and saves a qualifying new timestamp once',async t=>{
+  const stats=harness(t);
+  const clip={...asset('clip'),kind:'video',durationMs:5000,previewIsImage:false,
+    visual:{version:VISUAL_VERSION,eligible:false,reason:'object',frameFraction:0.5}};
+  const assets=[clip,{...clip,manual:true},{...clip,excluded:true},{...clip,videoStill:true},
+    {...clip,visual:{...clip.visual,reason:'document'}},{...clip,visual:{...clip.visual,eligible:true}}];
+  const found=[];
+  const check=items=>analyzeVisuals(items,new AbortController().signal,()=>{},a=>found.push(a),true);
+  await check(assets);
+  assert.equal(found.length,1);
+  assert.equal(found[0].visual.frameFraction,0.2);
+  assert.equal(found[0].visual.checkedAlternates,true);
+  assert.equal(found[0].visual.eligible,true);
+  await check(found);
+  assert.equal(stats.videos,1);
+  assert.equal(stats.released,1);
+  assert.equal(stats.runs,1);
+});

@@ -179,3 +179,20 @@ test('full song export holds at most three scenes and releases all 107 shots', a
   assert.equal(stats.tracksStopped,2);
   assert.equal(stats.closed,1);
 });
+
+for (const [seconds,count,clips] of [[134,110,37],[209,171,57]]) {
+  test('dense export releases all media at '+seconds+' seconds',async t=>{
+    const musicGrid={period:60/128,offset:0.091,lift:151,accents:seconds===134
+      ? [8,81,145,151,217,249,277,281] : [8,81,145,151,215,279,327,369,401,429,433,438]};
+    const {run,stats}=simulation(t,{portrait:true,seconds,count,musicGrid});
+    const film=await run();
+    URL.revokeObjectURL(film.url);
+    assert.equal(film.duration,seconds);
+    assert.equal(stats.captions.size,count);
+    assert.equal(stats.clips,clips);
+    assert.equal(stats.peak,3);
+    assert.equal(stats.current,0);
+    assert.equal(stats.tracksStopped,2);
+    assert.equal(stats.closed,1);
+  });
+}

@@ -5,7 +5,7 @@ import type {
   StoryProject,
 } from "./types";
 import { cosine, hashDistance, similarImages, VISUAL_VERSION } from './visual-model';
-export const SELECTION_VERSION = 6;
+export const SELECTION_VERSION = 10;
 
 const ACCENTS = ["#80563d", "#65704d", "#9b8a6f", "#6e7566"];
 const QUARTER_COPY = [
@@ -22,10 +22,10 @@ export function createStoryProject(
   seconds = 60,
   previous?: StoryProject | null,
 ): StoryProject {
-  // Short montages cut rapidly. For a whole song, budget about two seconds
-  // per pick before redistributing time from stills to moving clips.
+  // Aim for one still per second with extra room for clips. This is a
+  // ceiling only. When the pool runs out, hold the best moments longer.
   const long = seconds > 90;
-  const limit = long ? Math.max(80, Math.round(seconds / 1.95)) : Math.round(seconds * 1.7);
+  const limit = long ? Math.round(seconds * 0.82) : Math.round(seconds * 1.7);
   const edited = new Set(previous?.beats.filter(b => b.locked || b.caption || b.trimStartMs).map(b => b.assetId));
   const pool = edited.size ? assets.map(a => edited.has(a.id) ? { ...a, manual: true } : a) : assets;
   const eligible = selectDiverseAssets(pool, Math.min(180, limit), long);
@@ -98,6 +98,7 @@ export function likelyScreenCapture(asset: LocalAssetManifest) {
   if (asset.kind === 'image' && /\.png$/i.test(asset.name) && short >= 128 &&
     long / short >= 2.14 && long / short <= 2.24) return true;
   if (asset.camera) return false;
+  if (asset.kind === 'image' && /^IMG_\d+\.png$/i.test(asset.name)) return true;
   if (phoneScreens.has(`${short}x${long}`)) return true;
   if (asset.kind !== 'image') return false;
   // Google may serve a resized JPEG while retaining the original filename.
@@ -110,25 +111,40 @@ function priority(asset: LocalAssetManifest) {
   return (asset.visual?.score ?? 0) + (asset.kind === 'video' ? 12 : 0);
 }
 
-// A longer story can include supporting angles from an outing. Only consider
-// close calls against the neutral label, never a rejected subject or a burst.
-function supportingMoment(asset: LocalAssetManifest) {
+function verified(asset: LocalAssetManifest) {
   const v = asset.visual;
-  return v?.reason === 'unclear' && !v.duplicateOf && v.embedding.length === 512 &&
-    v.score >= 54 && v.margin >= (asset.kind === 'video' ? -0.012 : -0.006);
+  return !asset.excluded && !asset.videoStill && !likelyScreenCapture(asset)
+    && v?.version === VISUAL_VERSION && !v.provisional && !v.duplicateOf;
+}
+
+// Only let an ambiguous candidate in if it resembles an independently
+// strong shot from the same outing. Supporting shots cannot seed new ones.
+function supportingMoment(asset: LocalAssetManifest, anchors: { time: number; visual: NonNullable<LocalAssetManifest['visual']> }[]) {
+  const v = asset.visual!;
+  if (v.reason !== 'unclear' || v.embedding.length !== 512 || !v.embedding.some(Boolean)) return false;
+  if (v.supporting === 'standalone') return true;
+  if (v.supporting !== 'event') return false;
+  const when = Date.parse(asset.captureTime);
+  return anchors.some(anchor => {
+    if (!(Math.abs(anchor.time - when) <= 45 * 60000)) return false;
+    const other = anchor.visual;
+    return cosine(other.embedding, v.embedding) >= (other.label === v.label ? 0.61 : 0.71);
+  });
 }
 
 export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number, long = false) {
+  const anchors = long ? assets.filter(a => verified(a) && a.visual!.eligible)
+    .map(a => ({time: Date.parse(a.captureTime), visual: a.visual!})) : [];
   const candidates = assets.filter(asset => !asset.excluded && (asset.manual ||
-    (asset.visual?.version === VISUAL_VERSION && (asset.visual.eligible || (long && supportingMoment(asset))) && !asset.visual.provisional
-      && !asset.videoStill && !likelyScreenCapture(asset))))
+    (verified(asset) && (asset.visual!.eligible || (long && supportingMoment(asset, anchors))))))
     .sort((a, b) => Number(!!b.manual) - Number(!!a.manual) || Number(!!b.visual?.eligible) - Number(!!a.visual?.eligible)
       || priority(b) - priority(a) || a.captureTime.localeCompare(b.captureTime));
   const unique: LocalAssetManifest[] = [];
-  // Exact copies can occur months apart. Only compare 512-value vectors
-  // inside the 48-hour window used by similarImages. A manually included
-  // provisional assessment may still match a hash anywhere in the year.
+  // Compare close neighbors by time and index potential copies across the year.
   const fingerprints = new Set<string>();
+  // Re-saved copies may have a new date and slightly different pixels.
+  // At most seven changed bits leave at least one byte unchanged.
+  const bands = new Map<string, NonNullable<LocalAssetManifest['visual']>[]>();
   const windowMs = 48 * 60 * 60 * 1000;
   const groups = new Map<number, { visual: NonNullable<LocalAssetManifest['visual']>; time: number }[]>();
   const provisional: NonNullable<LocalAssetManifest['visual']>[] = [];
@@ -137,22 +153,39 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number,
     if (!visual) { unique.push(asset); continue; }
     const time = Date.parse(asset.captureTime);
     const bucket = Math.floor(time / windowMs);
+    const hash = visual.perceptualHash;
+    const keys = hash.length === 16 && visual.embedding.length === 512
+      ? Array.from({length:8}, (_,i) => i + hash.slice(2*i,2*i+2)) : [];
     if (!asset.manual) {
+      if (keys.some(key => bands.get(key)?.some(other =>
+        hashDistance(hash, other.perceptualHash) <= 7 && cosine(visual.embedding, other.embedding) >= 0.955))) continue;
       if (visual.fingerprint && fingerprints.has(visual.fingerprint)) continue;
       if (provisional.some(other => similarImages(visual, other, Infinity))) continue;
+      let similarViews = 0;
       const matches = (key: number) => groups.get(key)?.some(other => {
         const apart = Math.abs(time - other.time);
-        if (!similarImages(visual, other.visual, apart)) return false;
-        // Keep distinct footage from the same event if both the composition
-        // and the capture time changed. Still suppress repeated poses.
-        if (long && apart > 45000 && (asset.kind === 'video' || apart > 120000)
-          && hashDistance(visual.perceptualHash, other.visual.perceptualHash) > 21
-          && cosine(visual.embedding, other.visual.embedding) < 0.93) return false;
-        return true;
+        // Limit runs of visually related frames from a single outing
+        // even if the camera moved too far for a pixel-level match.
+        if (long && apart < 6 * 3600_000 && visual.label === other.visual.label &&
+            visual.embedding.length === 512) {
+          const likeness = cosine(visual.embedding, other.visual.embedding);
+          // Repeated plays at the same game share the venue but people
+          // move more than in a posed group shot.
+          const threshold = visual.label === 'Games & activities' ? 0.70 : 0.80;
+          if (likeness >= threshold) similarViews++;
+          if (similarViews >= 2) return true;
+          if (apart < 2 * 3600_000 && likeness > 0.91 &&
+              hashDistance(hash, other.visual.perceptualHash) <= 22) return true;
+        }
+        return similarImages(visual, other.visual, apart);
       });
       if (matches(bucket) || matches(bucket - 1) || matches(bucket + 1)) continue;
     }
     unique.push(asset);
+    for (const key of keys) {
+      if (!bands.has(key)) bands.set(key, []);
+      bands.get(key)!.push(visual);
+    }
     if (visual.fingerprint) fingerprints.add(visual.fingerprint);
     if (visual.provisional) provisional.push(visual);
     if (!groups.has(bucket)) groups.set(bucket, []);
@@ -171,7 +204,7 @@ export function selectDiverseAssets(assets: LocalAssetManifest[], limit: number,
       const monthCount = months.get(month) ?? 0;
       const dayCount = days.get(day) ?? 0;
       const categoryCount = categories.get(asset.visual?.label ?? '') ?? 0;
-      const supporting = long && !asset.visual?.eligible ? 24 : 0;
+      const supporting = long && !asset.visual?.eligible ? 18 + 5 * dayCount : 0;
       const movement = long && asset.kind === 'video' && asset.durationMs >= 3000 ? 5 : 0;
       return priority(asset) + movement - supporting + 24 / (1 + monthCount) + 18 / (1 + dayCount) + 6 / (1 + categoryCount);
     };

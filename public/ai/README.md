@@ -25,4 +25,5 @@ This is a scene-similarity model, not a measure of personal meaning or a reliabl
 emotion detector. Manual review is part of the workflow. New scans start with the saved poster, usually
 at 50% of a video. When the poster is blank or shows empty ground, alternate
 frames are checked. At most one usable frame goes through the model per clip.
-The editor and export use the selected position in the original movie. Close calls are left for the user to include.
+The editor and export use the selected position in the original movie. Longer edits can include a close match to a neutral label when another strong shot nearby supports the same event. Re-encoded copies are compared across dates. Saved features can be scored against updated descriptions without rerunning the image encoder.
+For longer recaps, **Find more clips** checks alternate frames of skipped videos one movie at a time. It preserves manual choices and only adds a clip if a new frame passes the standard quality and duplicate checks.

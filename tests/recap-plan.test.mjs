@@ -160,3 +160,16 @@ test('full song gives clips room, retains every highlight and follows the music 
     assert.ok(plan.some(s=>Math.abs(s.start-grid.offset-grid.lift*grid.period)<0.0001));
   }
 });
+
+test('dense recap shows every pick and holds on the last sung line',()=>{
+  const markers={period:60/128,offset:0.091,lift:151,accents:[8,81,145,151,217,249,277,281]};
+  for(const count of [85,100,110])for(const tall of [true,false]){
+    const shots=makeShots(count);
+    for (const {asset} of shots) asset.durationMs=8000;
+    const plan=planRecap(shots,tall,134,markers);
+    assert.equal(plan.at(-1).end,134);
+    assert.ok(plan.at(-1).start>131 && plan.at(-1).start<132);
+    assert.deepEqual(plan.flatMap(s=>s.indices).sort((a,b)=>a-b),shots.map((_,i)=>i));
+    assert.ok(plan.every(s=>s.end-s.start>0.45));
+  }
+});

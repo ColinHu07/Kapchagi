@@ -76,3 +76,23 @@ test('the full music-video preset is a continuous 3:29 with aligned markers and 
   assert.equal(out.getInt16(out.byteLength-2,true),0);
   assert.throws(()=>fullRecording([src.slice(0,60*rate)],rate,finalChorus));
 });
+
+test('recap keeps the original through verse two and crossfades to the last vocal with a natural release', async () => {
+  const {fullRecording}=await import('../app/lib/chorus-blend.ts');
+  const rate=8000;
+  const src=new Float32Array(217*rate).fill(0.2);
+  src.fill(0,0,2.36*rate);
+  src.fill(-0.4,175*rate);
+  const {buffer,duration,grid}=fullRecording([src],rate,finalChorus,true);
+  assert.equal(duration,134);
+  assert.equal(grid.lift,151);
+  assert.ok(grid.accents.at(-1)*grid.period+grid.offset>131);
+  const wav=new DataView(buffer);
+  const sample=i=>wav.getInt16(44+2*i,true)/32767;
+  assert.ok(sample(16*8)>0.19);
+  assert.ok(sample(112*rate)>0.19);
+  assert.ok(sample(132*rate)<-0.38);
+  for(let i=112*rate;i<134*rate;i++)assert.ok(Math.abs(sample(i)-sample(i-1))<0.001);
+  assert.equal(sample(134*rate-1),0);
+  assert.throws(()=>fullRecording([src.slice(0,200*rate)],rate,finalChorus,true));
+});

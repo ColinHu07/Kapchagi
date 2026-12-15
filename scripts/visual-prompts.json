@@ -21,7 +21,22 @@
       "A family photo of people hugging each other and smiling.",
       "A candid photograph of friends posing at a special event.",
       "Friends at school posing for a fun group picture.",
-      "A selfie of friends in a car on a road trip."
+      "A selfie of friends in a car on a road trip.",
+      "A funny candid snapshot of friends pulling faces in a group selfie.",
+      "A phone video of a friend laughing and waving at the camera.",
+      "Friends making peace signs and smiling for a group selfie.",
+      "A couple smiling together in a travel selfie.",
+      "A candid photo of two friends cracking up at a restaurant.",
+      "A friend posing playfully by a tourist attraction.",
+      "A family posing together during a sightseeing trip.",
+      "A group of teenagers goofing around and laughing with their friends.",
+      "Friends posing together after a game in team jerseys.",
+      "A home video of a group of friends laughing and talking around a table.",
+      "A candid photo of joyful friends hanging out at home.",
+      "A close up selfie of a friend making a silly face.",
+      "A group of people posing for a photo in a scenic location on a trip.",
+      "A candid photograph of laughing friends sitting in a car together.",
+      "A family posing together in front of a Christmas tree."
     ]
   },
   {
@@ -36,7 +51,15 @@
       "A home video of friends celebrating at a party at night.",
       "A brightly lit outdoor festival or parade with a crowd.",
       "A crowd celebrating New Year’s Eve with lights and confetti.",
-      "Friends dressed up together for prom or a school dance."
+      "Friends dressed up together for prom or a school dance.",
+      "A candid phone photo of friends at a birthday party.",
+      "A crowd celebrating together under holiday lights.",
+      "A family gathered around a Christmas tree opening presents.",
+      "People dressed up and having fun together at a formal event.",
+      "A holiday party at home with people sharing gifts.",
+      "A crowd of people gathered around a giant Christmas tree at night.",
+      "A group of friends dressed up for Halloween.",
+      "A team posing for a group photograph after winning a tournament."
     ]
   },
   {
@@ -49,7 +72,9 @@
       "A colorful dance performance on a stage.",
       "A phone video of a concert from the crowd with stage lights.",
       "Performers dancing on stage at a live event.",
-      "A live band playing on a stage in front of fans."
+      "A live band playing on a stage in front of fans.",
+      "Stage lighting and a cheering crowd seen from the audience at a live show.",
+      "A school band or orchestra performing together on stage."
     ]
   },
   {
@@ -69,7 +94,19 @@
       "People playing basketball on a court.",
       "People running and playing together at the beach.",
       "A group of people having a blast at an amusement park.",
-      "People hiking together on a mountain trail."
+      "People hiking together on a mountain trail.",
+      "Friends skating at a crowded outdoor ice rink at night.",
+      "A packed stadium under lights during a sports game.",
+      "A school pep rally with students cheering in the bleachers.",
+      "A group of friends bowling together.",
+      "People enjoying an arcade together with neon lights.",
+      "Friends racing down the slope on snowboards.",
+      "A group of friends having fun at the pool.",
+      "Friends enjoying a beautiful view on a hike.",
+      "A player hitting the ball in a tennis match.",
+      "Friends playing a game of table tennis together.",
+      "People skating on a beautiful ice rink surrounded by city lights.",
+      "A baseball game seen from the stands under stadium lights."
     ]
   },
   {
@@ -88,7 +125,22 @@
       "A photo of a famous building, monument or scenic city street.",
       "A photo of a beautiful park with trees, flowers and a garden.",
       "City lights and skyscrapers at night seen from a scenic viewpoint.",
-      "A spectacular mountain vista at sunset."
+      "A spectacular mountain vista at sunset.",
+      "A panoramic view of a city from a rooftop observation deck.",
+      "A travel photo of a famous bridge over the bay.",
+      "A scenic view of cliffs and waves along a rocky coast.",
+      "A colorful sunset reflected in water on a vacation.",
+      "A stunning view of mountains from an airplane window.",
+      "A travel photo of an iconic landmark framed by buildings.",
+      "A city skyline across the river lit up at night.",
+      "A scenic view of a waterfall in the mountains.",
+      "A stunning view of the skyline at sunset from a park.",
+      "A tourist photo of an iconic building on a city street.",
+      "A photograph of holiday decorations and a large lit Christmas tree at night.",
+      "A beautiful historic building on a sightseeing tour.",
+      "A memorable vacation photograph of a beautiful public garden.",
+      "A gorgeous view of a famous city from a hilltop with lights at dusk.",
+      "A picturesque travel photo of a famous landmark in a park."
     ]
   },
   {
@@ -110,7 +162,16 @@
       "Friends posing for a picture at a restaurant.",
       "A group of friends eating a meal and making a toast together.",
       "A lively night market lit up with colorful lights.",
-      "A street festival with people and holiday decorations."
+      "A street festival with people and holiday decorations.",
+      "Friends hanging out and laughing at a cafe.",
+      "A busy neon city street with a crowd of people at night.",
+      "A vacation photo of a colorful outdoor market packed with people.",
+      "Friends on a sightseeing trip walking through a city together.",
+      "A festive holiday feast with many colorful dishes on a dining table.",
+      "A special birthday dessert decorated with lit candles.",
+      "A beautiful table full of colorful dishes at a restaurant during a trip.",
+      "A group of friends having a barbecue together.",
+      "A holiday street scene with colorful lights and a crowd celebrating together."
     ]
   },
   {
@@ -163,7 +224,14 @@
       "A close up of a takeout box, snack package or food on a counter.",
       "An accidental dark blurry video frame with no visible subject.",
       "A cropped photo of a torso, hands and a phone.",
-      "A closeup of food packaging or a product on a store shelf."
+      "A closeup of food packaging or a product on a store shelf.",
+      "An empty public restroom with sinks and mirrors.",
+      "A close-up of a paper label or writing stuck to an object.",
+      "A person holding a phone with a screen in their hand.",
+      "Looking up at a ceiling and a light fixture with no subject.",
+      "A blurry photo of a finger completely covering the camera lens.",
+      "An accidental video filmed sideways of a wall and a ceiling light.",
+      "A dark blurry close up with nothing in focus."
     ]
   },
   {
@@ -198,7 +266,8 @@
       "Looking down at an empty sidewalk or asphalt road.",
       "A photo of the floor or carpet with no subject.",
       "A video of a grassy field with patches of dappled sunlight on a lawn.",
-      "An empty patch of mulch and bushes in a playground."
+      "An empty patch of mulch and bushes in a playground.",
+      "A close-up of painted lines on the surface of a sports court looking down at the ground."
     ]
   },
   {

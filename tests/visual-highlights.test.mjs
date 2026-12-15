@@ -212,7 +212,7 @@ test('full songs include additional social moments and motion without padding fr
   const shots=Array.from({length:72},(_,i)=>photo(String(i),'2026-01-01'));
   for (const reason of ['unclear','routine','ground','promo','document','passive','object','unavailable']) {
     const clip={...photo(reason,'2026-02-01',58,false),kind:'video',durationMs:9000};
-    Object.assign(clip.visual,{reason,embedding:new Int8Array(512).fill(1),margin:-0.004});
+    Object.assign(clip.visual,{reason,embedding:new Int8Array(512).fill(1),margin:0.005,supporting:'standalone'});
     shots.push(clip);
   }
   const before=createStoryProject(shots,2026,'UTC',60);
@@ -222,5 +222,48 @@ test('full songs include additional social moments and motion without padding fr
   assert.equal(full.beats.length,73);
   assert.equal(full.beats.at(-1).assetId,'unclear');
   assert.equal(full.beats[0].caption,'Snow day');
-  assert.equal(createStoryProject(Array.from({length:240},(_,i)=>photo(String(i),'2026-01-01')),2026,'UTC',209).beats.length,107);
+  assert.equal(createStoryProject(Array.from({length:240},(_,i)=>photo(String(i),'2026-01-01')),2026,'UTC',209).beats.length,171);
+});
+
+test('an uncertain outing needs independent evidence, and a cross-month re-encode stays out',()=>{
+  const make=(id,day,hash,a,b)=>{
+    const p=photo(id,day);
+    const embedding=new Int8Array(512);
+    embedding.set([a,b]);
+    Object.assign(p.visual,{perceptualHash:hash,embedding});
+    return p;
+  };
+  const anchor=make('friends','2026-04-01','1122334455667788',100,0);
+  const copy=make('reencoded','2026-11-02','1022334455677788',98,2);
+  const candid=make('angle','2026-04-01','abcdef0012349876',70,70);
+  Object.assign(candid.visual,{eligible:false,reason:'unclear',supporting:'event'});
+  const unrelated={...candid,id:'unrelated',captureTime:'2026-07-01T10:00:00Z'};
+  const shots=[anchor,copy,candid,unrelated];
+  assert.deepEqual(selectDiverseAssets(shots,110,true).map(a=>a.id),['friends','angle']);
+  assert.deepEqual(selectDiverseAssets(shots,110).map(a=>a.id),['friends']);
+  anchor.excluded=true;
+  assert.deepEqual(selectDiverseAssets([anchor,candid],110,true),[]);
+});
+
+test('a close scenery win can support the recap but a strong screenshot match vetoes it',()=>{
+  const bank={labels:[{id:'scenery',kind:'positive',label:'Places',vectors:[[1,0,0]]},
+    {id:'unclear',kind:'neutral',label:'Ordinary',vectors:[[0,1,0]]}]};
+  const scene=[0.237,0.230,0.944];
+  assert.equal(classifyImage(scene,bank,'','').supporting,'standalone');
+  bank.labels[1].id='document';
+  bank.labels[1].kind='negative';
+  assert.equal(classifyImage(scene,bank,'','').supporting,false);
+});
+
+test('a series of related viewpoints at one outing keeps two angles and a different subject',()=>{
+  const shots=['court1','court2','court3','other'].map((id,i)=>{
+    const p=photo(id,'2026-03-02');
+    p.captureTime='2026-03-02T1'+i+':00:00Z';
+    const vector=new Int8Array(512);
+    if(i<3) vector[0]=93;
+    vector[i+1]=40;
+    Object.assign(p.visual,{embedding:vector,perceptualHash:['a','b','c','d'][i].repeat(16)});
+    return p;
+  });
+  assert.deepEqual(selectDiverseAssets(shots,100,true).map(x=>x.id),['court1','court2','other']);
 });

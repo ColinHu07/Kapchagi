@@ -1,13 +1,17 @@
 export const FEATURE_VERSION = 'clip-moments-v2';
-export const VISUAL_VERSION = 'clip-moments-v4';
+export const VISUAL_VERSION = 'clip-moments-v7';
 export const VISUAL_MODEL = 'Xenova/clip-vit-base-patch32';
 export const VISUAL_REVISION = '6b7c523703ae26e39be4b03774966f8571c7f523';
 export type VisualReason = 'moment' | 'document' | 'routine' | 'object' | 'passive' | 'ground' | 'promo' | 'unclear' | 'unavailable';
 export type VisualAssessment = {
   version: string;
   provisional?: boolean;
+  // A second, less obvious view with positive evidence. Never promote
+  // a negative subject on the strength of nearby photos alone.
+  supporting?: 'standalone' | 'event' | false;
   duplicateOf?: string;
   frameFraction?: number;
+  checkedAlternates?: boolean;
   eligible: boolean;
   score: number;
   reason: VisualReason;
@@ -34,14 +38,15 @@ export async function loadVisualBank() {
 // The image encoder is unchanged. Apply new descriptions to saved features
 // without loading the encoder or decoding the originals again.
 export function canRescore(version: string | undefined) {
-  return version === FEATURE_VERSION || version === 'clip-moments-v3';
+  return version === FEATURE_VERSION || version === 'clip-moments-v3' || version === 'clip-moments-v4' || version === 'clip-moments-v5' || version === 'clip-moments-v6';
 }
 export function rescoreAssessment(old: VisualAssessment, bank: VisualBank): VisualAssessment {
   if (!canRescore(old.version) || old.provisional || old.reason === 'unavailable') return old;
+  if (old.reason === 'ground' && old.score === 0) return { ...old, version: VISUAL_VERSION };
   if (!old.embedding.length && !old.eligible) return { ...old, version: VISUAL_VERSION };
   if (old.embedding.length !== 512 || !old.embedding.some(Boolean)) return old;
   return { ...classifyImage(old.embedding, bank, old.fingerprint, old.perceptualHash),
-    embedding: old.embedding, frameFraction: old.frameFraction };
+    embedding: old.embedding, frameFraction: old.frameFraction, palette: old.palette, layoutVersion: old.layoutVersion, checkedAlternates: old.checkedAlternates };
 }
 
 export function normalize(values: ArrayLike<number>): number[] {
@@ -69,9 +74,18 @@ export function classifyImage(vector: ArrayLike<number>, bank: VisualBank, finge
   const eligible = positive.similarity >= (social ? 0.223 : 0.245)
     && margin >= (social ? 0.002 : 0.016)
     && (!competing || positive.similarity - competing.similarity >= 0.009);
-  const reason = eligible ? 'moment' : negative.kind === 'negative' ? negative.id as VisualReason : 'unclear';
-  return { version: VISUAL_VERSION, eligible, score: Math.round(Math.max(0, Math.min(100, (social ? 58 : 40) + (positive.similarity - 0.24) * 180 + margin * 220))), reason,
-    label: eligible ? positive.label : negative.label, margin, fingerprint, perceptualHash,
+  // Some good travel shots never cleared the scenery cutoff. Use the
+  // best *actual* negative separately from the generic neutral label.
+  const objection = ranked.find(group => group.kind === 'negative');
+  const safe = !competing || positive.similarity - competing.similarity >= 0.009;
+  const clear = !objection || positive.similarity - objection.similarity >= 0.002;
+  const supporting = !eligible && safe && clear && positive.similarity >= (social ? 0.210 : 0.222)
+    && margin >= (social ? -0.012 : -0.004)
+    ? margin >= (social ? 0 : 0.006) ? 'standalone' : 'event'
+    : false;
+  const reason = eligible ? 'moment' : supporting ? 'unclear' : negative.kind === 'negative' ? negative.id as VisualReason : 'unclear';
+  return { version: VISUAL_VERSION, eligible, supporting, score: Math.round(Math.max(0, Math.min(100, (social ? 58 : 40) + (positive.similarity - 0.24) * 180 + margin * 220))), reason,
+    label: eligible || supporting ? positive.label : negative.label, margin, fingerprint, perceptualHash,
     // Whole-image features for local re-ranking and duplicate comparisons.
     embedding: Int8Array.from(embedding, value => Math.round(value * 127)),
   };
@@ -103,8 +117,8 @@ export function frameLayout({ data, width, height }: Pick<ImageData, 'data' | 'w
 }
 
 export function checkLayout(visual: VisualAssessment, layout: ReturnType<typeof frameLayout>): VisualAssessment {
-  if (!visual.eligible) return visual;
-  if (layout.lawn) return { ...visual, eligible: false, label: 'Empty ground', reason: 'ground', score: 0 };
+  if (!visual.eligible && !visual.supporting) return visual;
+  if (layout.lawn) return { ...visual, eligible: false, supporting: false, label: 'Empty ground', reason: 'ground', score: 0 };
   return { ...visual, palette: layout.palette, layoutVersion: LAYOUT_VERSION };
 }
 
