@@ -49,3 +49,11 @@
 .month-detail th:first-child{text-align:left}
 .month-detail th,.month-detail td{border-bottom:1px solid var(--line);padding:4px 0}
 .month-detail button.underlined{font-size:inherit;min-height:34px}
+
+.modal .shortcut-steps { list-style: decimal; padding-left: 1.3em; margin: 1.2em 0; font-size: 20px; line-height: 1.42; }
+.shortcut-steps li + li { margin-top: .75em; }
+.shortcut-steps li::marker { color: var(--brown); }
+.shortcut-steps a { color: var(--brown); }
+.zip-picker { position: relative; overflow: hidden; }
+.zip-picker:focus-within { outline: 2px solid var(--brown); outline-offset: 4px; }
+.zip-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
